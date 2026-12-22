@@ -16,6 +16,7 @@ habits sits behind an adapter or in committed policy. Sourdaw's setup is the fir
 
 An adapter translates between Tracks' types and its service. It refuses partial or malformed data.
 It holds no workflow rules, so a second tracker does not need to reimplement claiming.
+[AGENTS.md](../AGENTS.md#architecture) has the layer rules and the test that enforces them.
 
 ### Tracker
 
