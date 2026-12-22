@@ -128,34 +128,28 @@ function service() {
     ],
     on: [] as string[],
   };
-  // Two entries a page, so that a second page is needed.
-  const paged = (nodes: unknown[], after: string | null) => ({
-    nodes: [null, ...nodes.slice(Number(after), Number(after) + 2)],
-    pageInfo: {
-      hasNextPage: Number(after) + 2 < nodes.length,
-      endCursor: String(Number(after) + 2),
-    },
-  });
   const graphql = ({ query, variables: v }: any) => {
     if (query.includes("repositoryOwner(")) {
       expect(v.owner).toBe("acme");
-      return { repositoryOwner: { projectsV2: paged(host.projects, v.after) } };
-    }
-    if (query.startsWith("query"))
+      expect(query).toContain("minPermissionLevel: WRITE");
+      // Two a page, so that more pages are needed.
+      const from = Number(v.after);
       return {
-        repository: {
-          pullRequest: {
-            id: "PR",
-            projectItems: paged(
-              host.on.map((id) => ({ project: host.projects.find((p) => p.id === id) })),
-              v.after,
-            ),
+        repositoryOwner: {
+          projectsV2: {
+            nodes: host.projects.slice(from, from + 2),
+            pageInfo: {
+              hasNextPage: from + 2 < host.projects.length,
+              endCursor: String(from + 2),
+            },
           },
         },
       };
+    }
+    if (query.startsWith("query")) return { repository: { pullRequest: { id: "PR" } } };
     expect(v.contentId).toBe("PR");
     if (host.failProject) return undefined;
-    host.on.push(v.projectId);
+    if (!host.on.includes(v.projectId)) host.on.push(v.projectId);
     return { addProjectV2ItemById: { item: { project: { id: v.projectId } } } };
   };
   const server = Bun.serve({
@@ -168,7 +162,7 @@ function service() {
       const input = ["POST", "PATCH"].includes(req.method) ? ((await req.json()) as any) : {};
       if (call === "POST /graphql") {
         const data = graphql(input);
-        return Response.json(data ? { data } : { errors: [{}] });
+        return Response.json(data ? { data } : { errors: [{ type: "FORBIDDEN", message: "secret" }] });
       }
       if (req.method !== "GET") host.writes.push(call);
       const repo = { full_name: "acme/repo" };
@@ -367,10 +361,11 @@ test("a pull request goes on the projects somebody names", () =>
   scenario("", async ({ host, as, commit, git, bare }) => {
     await commit("a.txt", "wip");
     for (const [name, message] of [
-      ["Old", "no open project Old"],
+      ["Old", "no open project named Old"],
       ["Twice", "Several projects"],
     ] as const)
-      await expect(as(publish({ projects: ["roadmap", name] }))).rejects.toThrow(message);
+      for (const dry of [true, false])
+        await expect(as(publish({ projects: ["roadmap", name] }), dry)).rejects.toThrow(message);
     expect(git(bare, "for-each-ref", "refs/heads/lanes")).toBe("");
     const projects = ["roadmap", "Launch", "ROADMAP"];
     expect(await as(publish({ projects }), true)).toMatchObject({
@@ -378,7 +373,10 @@ test("a pull request goes on the projects somebody names", () =>
     });
     expect(host.on).toEqual([]);
     host.failProject = true;
-    await expect(as(publish({ projects }))).rejects.toMatchObject({ code: "PROJECTS_INCOMPLETE" });
+    const error: any = await as(publish({ projects })).catch((e) => e);
+    expect(error).toMatchObject({ code: "PROJECTS_INCOMPLETE" });
+    expect(error.message).toContain("(FORBIDDEN)");
+    expect(error.message).not.toContain("secret");
     host.failProject = false;
     host.on = ["P3", "P4", "P1"];
     await as(publish({ projects }));

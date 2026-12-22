@@ -11,6 +11,7 @@ habits sits behind an adapter or in committed policy. Sourdaw's setup is the fir
 | --- | --- | --- | --- |
 | Host | Pull requests, reviews, checks, merging | GitHub, plus local Git | [`src/ports/host.ts`](../src/ports/host.ts) is the port, [`src/adapters/github/host.ts`](../src/adapters/github/host.ts) the adapter. |
 | Tracker | Issues, their workflow state and claims | GitHub issues with native statuses | [`src/ports/tracker.ts`](../src/ports/tracker.ts) is the port, [`src/adapters/github/issues.ts`](../src/adapters/github/issues.ts) the adapter. |
+| Board | Project boards a pull request is put on | GitHub Projects | [`src/ports/board.ts`](../src/ports/board.ts) is the port, [`src/adapters/github/board.ts`](../src/adapters/github/board.ts) the adapter. |
 | Identity | Which account writes as author, reviewer or operator | GitHub Apps and token commands | [`src/platform/user.ts`](../src/platform/user.ts) reads who is who, [`src/adapters/github/credentials.ts`](../src/adapters/github/credentials.ts) signs in. |
 | Project rules | Checks and text rules only one project needs | Commands named in policy | [`src/commands/checks.ts`](../src/commands/checks.ts) runs them. |
 
@@ -26,8 +27,7 @@ service's own name. A claim is a comment, so the claim protocol in
 
 GitHub [mirrors native issue statuses](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses)
 to the Status field of linked projects with the same owner. Tracks writes the issue status and
-leaves the board to GitHub. `publish --project` only puts a pull request on a project, through
-[`src/ports/board.ts`](../src/ports/board.ts).
+leaves the board to GitHub. `publish --project` only puts a pull request on a project.
 
 ## What blocks Sourdaw from switching
 

@@ -16,7 +16,7 @@ import type {
   ReviewThread,
 } from "../../ports/host";
 
-import { credentialFor, type Credential } from "./credentials";
+import { credentialFor, type Credential, type Work } from "./credentials";
 
 type Obj = Record<string, unknown>;
 const object = (v: unknown): Obj => {
@@ -168,7 +168,7 @@ export class GitHub implements Host {
         role: Role;
         simulated: boolean;
         // Asks for what resolving review threads takes.
-        resolves?: boolean;
+        work?: Work;
       };
       rulesetsOnly?: boolean;
     } = {},
@@ -213,7 +213,7 @@ export class GitHub implements Host {
     this.fetcher = opts.fetcher ?? fetch;
     this.rulesetsOnly = !!opts.rulesetsOnly;
     if (opts.as) {
-      const { identity, role, simulated, resolves } = opts.as;
+      const { identity, role, simulated, work } = opts.as;
       if (simulated !== loopback)
         throw new LanesError(
           "github_config",
@@ -227,7 +227,7 @@ export class GitHub implements Host {
         repository,
         (path, method, token, body) => this.send(token, path, method, body),
         opts.signal,
-        resolves,
+        work,
       );
       return;
     }

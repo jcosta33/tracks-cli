@@ -471,7 +471,7 @@ export async function publish(
       ...revision,
       remote,
       ...(ctx.config.pullRequest ? { plan } : {}),
-      ...(plan.projects.length ? { projects: plan.projects.map((p) => p.title) } : {}),
+      ...(plan.projects ? { projects: plan.projects.map((p) => p.title) } : {}),
       ...(beforePush.length ? { checks: beforePush.map((c) => c.name) } : {}),
       ...(replaced ? { replaced } : {}),
     };

@@ -11,12 +11,13 @@ import {
   githubScope,
   issueLine,
 } from "./github/host";
+import type { Work } from "./github/credentials";
 import { GitHubProjects } from "./github/board";
 import { GitHubIssues } from "./github/issues";
 
 // The account to act as. Without identities in the user configuration, the environment's token
 // is used for everything.
-function accountFor(user: UserRepository | undefined, role: Role, resolves = false) {
+function accountFor(user: UserRepository | undefined, role: Role, work?: Work) {
   if (!user?.identities) return {};
   const identity = user.identities[role];
   if (!identity)
@@ -24,14 +25,14 @@ function accountFor(user: UserRepository | undefined, role: Role, resolves = fal
       "github_auth",
       `Configure the ${role} identity for ${user.repository}`,
     );
-  return { as: { identity, role, simulated: user.simulated, resolves } };
+  return { as: { identity, role, simulated: user.simulated, work } };
 }
 export function hostFor(
   config: Config,
   options: Options,
   user?: UserRepository,
   role: Role = "author",
-  resolves = false,
+  work?: Work,
 ): Host | undefined {
   if (config.provider !== "github") return undefined;
   const repository = config.repository!;
@@ -42,7 +43,7 @@ export function hostFor(
     (client ??= new GitHub(repository, {
       signal: options.signal,
       rulesetsOnly: config.protectedBy === "rulesets",
-      ...accountFor(user, role, resolves),
+      ...accountFor(user, role, work),
     }));
   return {
     name: "github",
@@ -97,7 +98,7 @@ export function boardFor(
   return new GitHubProjects(
     new GitHub(config.repository!, {
       signal: options.signal,
-      ...accountFor(user, "operator"),
+      ...accountFor(user, "operator", "projects"),
     }),
     config.repository!,
   );

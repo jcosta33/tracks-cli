@@ -273,8 +273,8 @@ model = true                       # label with the track's --model
   only a label with such a description is ever removed.
 - `--project TITLE` (repeatable) puts the pull request on a GitHub project of the repository's owner.
   It never takes one off and leaves the project's fields alone. The operator does this when
-  identities are configured, because an App cannot reach projects that a person owns. That account's
-  token needs the `project` permission.
+  identities are configured. An operator that is an App needs write access to organization projects
+  and cannot reach projects that a person owns. A person's token needs the `project` scope.
 - `fromIssue` and `milestoneFromIssue` read the track's issue through `[tracker]`, as the operator
   when identities are configured.
 
@@ -482,7 +482,7 @@ appId = "124"
 installationId = "457"
 privateKeyFile = "/home/jo/keys/reviewer.pem"
 
-[repositories.identities.operator]    # claims, releases and closes issues
+[repositories.identities.operator]    # works on issues and project boards
 login = "jo"
 command = ["gh", "auth", "token", "--user", "jo"]
 ```

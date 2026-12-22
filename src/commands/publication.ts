@@ -24,7 +24,7 @@ export type PublishPlan = {
   add: string[];
   remove: string[];
   milestone?: string;
-  projects: Project[];
+  projects?: Project[];
   notes: string[];
 };
 const refuse = (message: string): never => {
@@ -251,7 +251,7 @@ export async function planPublication(
   revision: { base: string; head: string },
   given: PublishOptions,
 ): Promise<PublishPlan> {
-  const plan: PublishPlan = { add: [], remove: [], projects: [], notes: [] };
+  const plan: PublishPlan = { add: [], remove: [], notes: [] };
   const rules = ctx.config.pullRequest;
   const sectioned = [given.summary, given.test, given.link].some((x) => x !== undefined);
   if (sectioned && !rules?.sections.length)
@@ -277,42 +277,32 @@ export async function planPublication(
   if (rules) Object.assign(plan, await planText(ctx, lane, revision, given, current));
   else Object.assign(plan, { title: given.title, body: given.body });
   await planLabels(ctx, lane, given, current, plan);
-  plan.projects = await planProjects(ctx, given.projects ?? [], number);
+  if (given.projects?.length) plan.projects = await planProjects(ctx, given.projects);
   return plan;
 }
-// Finds each named project before anything is written, and leaves out those it is on already.
-async function planProjects(
-  ctx: Context,
-  names: readonly string[],
-  number?: number,
-): Promise<Project[]> {
-  if (!names.length) return [];
-  const board = ctx.board();
-  const available = await board.projects();
+// Finds each named project before anything is written.
+async function planProjects(ctx: Context, names: readonly string[]): Promise<Project[]> {
+  const available = await ctx.board().projects();
   const chosen = names.map((name) => {
     const found = available.filter((p) => same(p.title, name));
     if (found.length === 1) return found[0]!;
-    throw new LanesError(
-      "USAGE",
+    return usage(
       found.length
         ? `Several projects are named ${name}`
-        : `The operator's account sees no open project ${name}`,
+        : `The operator's account can change no open project named ${name}`,
     );
   });
-  const on = new Set(
-    number === undefined ? [] : (await board.projectsOf(number)).map((p) => p.id),
-  );
-  return [...new Map(chosen.map((p) => [p.id, p])).values()].filter((p) => !on.has(p.id));
+  return [...new Map(chosen.map((p) => [p.id, p])).values()];
 }
 export async function applyProjects(ctx: Context, n: number, plan: PublishPlan) {
-  for (const project of plan.projects)
+  for (const project of plan.projects ?? [])
     try {
       await ctx.board().add(n, project);
     } catch (error) {
       if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
       throw new LanesError(
         "PROJECTS_INCOMPLETE",
-        `Published, but not on the project ${project.title}: ${error.message}. Publish again with the same --project options to finish`,
+        `Published, but not on the project ${project.title}: ${error.message}. Publish again with the same options to finish`,
         { cause: error.code },
       );
     }
@@ -326,7 +316,7 @@ export async function applyLabels(ctx: Context, n: number, plan: PublishPlan) {
     if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
     throw new LanesError(
       "LABELS_INCOMPLETE",
-      `Published, but its labels or milestone are not complete: ${error.message}. Publish again to finish them`,
+      `Published, but its labels or milestone are not complete: ${error.message}. Publish again with the same options to finish them`,
       { cause: error.code },
     );
   }

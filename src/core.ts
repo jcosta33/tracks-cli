@@ -231,7 +231,7 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
         options,
         userRepository(git.root),
         role,
-        command.kind === "confirm" && !options.dryRun,
+        command.kind === "confirm" && !options.dryRun ? "threads" : undefined,
       ),
       tracker: () => trackerFor(config, options, userRepository(git.root)),
       board: () => boardFor(config, options, userRepository(git.root)),
