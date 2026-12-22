@@ -379,7 +379,7 @@ test("a pull request goes on the projects somebody names", () =>
     expect(error.message).not.toContain("secret");
     host.failProject = false;
     host.on = ["P3", "P4", "P1"];
-    await as(publish({ projects }));
+    expect(await as(publish({ projects }))).toMatchObject({ projects: ["Roadmap", "Launch"] });
     expect(host.on).toEqual(["P3", "P4", "P1", "P5"]);
     await as(publish({ projects }));
     expect(host.on).toHaveLength(4);

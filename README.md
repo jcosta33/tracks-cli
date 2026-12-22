@@ -150,9 +150,9 @@ tracks review example --verdict approve --signature "$SIGNATURE" \
 ### Findings, repairs and rounds
 
 - `tracks review ID --bundle` writes the review into a folder instead of the output: `patch.diff`, a
-  `manifest.json` with the evidence, changed files, checks and earlier findings, and
-  `since-last-review.diff` when an eligible reviewer has judged an earlier commit. That last file helps to find what
-  changed. The reviewer still judges the whole patch.
+  `manifest.json` with the evidence, changed files, results of your own [checks](#checks) and earlier
+  findings, and `since-last-review.diff` when an eligible reviewer has judged an earlier commit. That
+  last file helps to find what changed. The reviewer still judges the whole patch.
 - A request for changes can point at changed lines:
 
   ```sh
@@ -190,7 +190,8 @@ All of these are off by default.
 `init` writes a minimal version 1 TOML file and installs the repository skill
 unless you supply `--skip-skill`. It preserves existing files. The local Git
 setting `lanes.policyRef` identifies the policy branch. Commit `lanes.toml` there
-and protect that branch. Uncommitted edits have no effect on policy.
+and then protect that branch. Once it is protected, a policy change needs its own pull request.
+Uncommitted edits have no effect on policy.
 
 ### Local Git
 
@@ -233,6 +234,9 @@ Give the values when a track starts: `tracks open beat --type fix --issue 12 --m
 Tracks records them with the branch and folder, so changing the policy later does not disturb open
 tracks. `--issue` only links the track to an issue. Claim the issue with `tracks issue claim`.
 
+A track starts from the newest base on GitHub. When that cannot be fetched, it starts from the last
+known one and the result has a `note`.
+
 To take over a checkout that was made another way, run `tracks claim ID --path PATH`. It keeps the
 branch and folder it has. The checkout must be clean and must not be the primary one.
 
@@ -265,7 +269,7 @@ model = true                       # label with the track's --model
 ```
 
 - With a `title` rule, a new pull request is named after the track's newest commit unless you pass
-  `--title`. Publishing again keeps the title and every section you do not pass.
+  `--title`. Without the rule and `--title` it is named after the branch, and so is a squash commit. Publishing again keeps the title and every section you do not pass.
 - `--link relates` names the issue without closing it. With an issue section, a closing phrase such
   as `fixes #3` anywhere else is refused, because GitHub would act on it.
 - `--label NAME` (repeatable) and `--milestone TITLE` work without any of these rules. Labels and

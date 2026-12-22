@@ -148,7 +148,7 @@ test("a merge made on the host is recorded, cleaned up and pruned", () =>
 
     const prune = async (dryRun = false) => (await as({ kind: "prune" }, "owner", dryRun)).branches;
     host.using = [5];
-    expect(await prune(true)).toMatchObject([{ local: "deleted", remote: "kept: used by pull request #5" }]);
+    expect(await prune(true)).toMatchObject([{ local: "would be deleted", remote: "kept: used by pull request #5" }]);
     expect([has(git, repo), has(git, bare)]).toEqual([true, true]);
     host.using = [];
     rewindBase();

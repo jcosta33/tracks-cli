@@ -450,7 +450,7 @@ export async function publish(
       (await ctx.host.branchHead(target.ref.replace(/^refs\/heads\//, ""))) !==
       target.sha
     )
-      fail("Remote base has advanced");
+      fail(`Remote base has advanced; run tracks sync ${lane.id}`);
   }
   const pushUrl = await ctx.git.exec(["remote", "get-url", "--push", remote]);
   const priorTip = await remoteTip(ctx, pushUrl, lane.branch, lane.path);
@@ -515,6 +515,7 @@ export async function publish(
   }
   return {
     publication,
+    ...(plan.projects ? { projects: plan.projects.map((p) => p.title) } : {}),
     ...(plan.notes.length ? { notes: plan.notes } : {}),
     ...(replaced ? { replaced } : {}),
   };
@@ -919,7 +920,7 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
       );
       const tip = await gh.branchHead(p.base);
       if (ctx.config.requireCurrentBase) {
-        if (tip !== ev.base) fail("Remote base has advanced");
+        if (tip !== ev.base) fail(`Remote base has advanced; run tracks sync ${lane.id}`);
       } else {
         // The host's base may have moved, but only forward, and only so that the same patch lands.
         const remote = await assertRemote(ctx, false);

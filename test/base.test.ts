@@ -24,6 +24,22 @@ for (const strategy of ["merge", "squash"] as const)
       ]);
     }), 120000);
 
+test("a new track starts from the newest base, or says why not", () =>
+  scenario("squash", "", async ({ as, git, repo, bare, moveBase }) => {
+    // Somebody else moves the base, and this repository has not heard of it.
+    const old = git(repo, "rev-parse", "origin/main");
+    const tip = await moveBase();
+    git(repo, "update-ref", "refs/remotes/origin/main", old);
+    const second = await as({ kind: "open", id: "second" });
+    expect(second.target.sha).toBe(tip);
+    expect(second.note).toBeUndefined();
+    git(repo, "init", "-q", "--bare", `${bare}-empty`);
+    git(repo, "remote", "set-url", "origin", `${bare}-empty`);
+    const third = await as({ kind: "open", id: "third" });
+    expect(third.target.sha).toBe(tip);
+    expect(third.note).toContain("last known one");
+  }), 120000);
+
 test("a landed result that is not the reviewed change is refused", () =>
   scenario("squash", "requireCurrentBase=false\n", async ({ as, moveBase, host }) => {
     await approve(as);

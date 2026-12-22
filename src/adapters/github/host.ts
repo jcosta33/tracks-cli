@@ -262,7 +262,17 @@ export class GitHub implements Host {
       ? await this.credential.token()
       : this.token;
     if (!token) throw new LanesError("github_auth", "GitHub token required");
-    return this.send(token, path, method, body);
+    // GitHub now and then answers a read like this for a moment. A write might have happened.
+    for (let wait = 500; ; wait *= 2)
+      try {
+        return await this.send(token, path, method, body);
+      } catch (error) {
+        const status =
+          error instanceof LanesError && (error.details as Obj | undefined)?.status;
+        if (method !== "GET" || wait > 1000 || ![502, 503, 504].includes(Number(status)))
+          throw error;
+        await new Promise((done) => setTimeout(done, wait));
+      }
   }
   private async send(
     token: string,
@@ -305,7 +315,7 @@ export class GitHub implements Host {
         response.status === 401 || response.status === 403
           ? "github_auth"
           : "github_http",
-        `GitHub request failed (HTTP ${response.status})`,
+        `GitHub request failed (HTTP ${response.status}): ${method} ${path.split("?")[0]}`,
         { status: response.status },
       );
     if (response.status === 204) return null;

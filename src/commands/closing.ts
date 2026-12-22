@@ -264,7 +264,7 @@ export async function prune(ctx: Context, id?: string) {
         outcome.local = "kept: has other commits";
       else {
         if (!dryRun) await ctx.git.exec(["update-ref", "-d", ref, expected]);
-        outcome.local = "deleted";
+        outcome.local = dryRun ? "would be deleted" : "deleted";
       }
     }
     if (lane.publication)
@@ -290,7 +290,7 @@ async function pruneRemote(ctx: Context, lane: Lane, expected: string): Promise<
   const open = ctx.host ? await ctx.host.openPullsOn(lane.branch) : [];
   if (open.length)
     return `kept: used by pull request ${open.map((n) => `#${n}`).join(", ")}`;
-  if (ctx.options.dryRun) return "deleted";
+  if (ctx.options.dryRun) return "would be deleted";
   const ref = `refs/heads/${lane.branch}`;
   await remoteGit(
     ctx,

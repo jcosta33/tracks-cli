@@ -85,6 +85,15 @@ async function fetchBase(ctx: Context, lane: Lane): Promise<void> {
       ]);
   });
 }
+// A new track starts from the newest base. Without the network it still opens, and says so.
+async function refreshBase(ctx: Context, lane: Lane): Promise<string | undefined> {
+  try {
+    await fetchBase(ctx, lane);
+  } catch (error) {
+    if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
+    return `The base could not be fetched, so this track starts from the last known one: ${error.message}`;
+  }
+}
 export async function status(ctx: Context) {
   const lanes = [];
   for (const lane of Object.values(ctx.state.lanes)) {
@@ -204,8 +213,17 @@ export async function open(ctx: Context, id: string, options: TrackOptions = {})
     )
   )
     fail("Branch or worktree destination already exists");
+  const note = await refreshBase(ctx, lane);
   lane.target = await currentTarget(ctx, lane);
-  const plan = { action: "open", id, branch, path, owner, target: lane.target };
+  const plan = {
+    action: "open",
+    id,
+    branch,
+    path,
+    owner,
+    target: lane.target,
+    ...(note ? { note } : {}),
+  };
   if (ctx.options.dryRun) return { ...plan, dryRun: true };
   ctx.state.lanes[id] = lane;
   begin(ctx, { kind: "open", laneId: id, target: lane.target }, (newest) =>
