@@ -14,7 +14,18 @@ import {
   trackerFor,
   trackerAuthenticated,
 } from "./adapters";
-import { status, open, claim, sync, cleanup, recoverLocal, type TrackOptions } from "./commands/lifecycle";
+import {
+  status,
+  open,
+  claim,
+  sync,
+  cleanup,
+  hold,
+  resume,
+  recoverLocal,
+  type TrackOptions,
+} from "./commands/lifecycle";
+import { confirm, findings, repair } from "./commands/findings";
 import {
   publish,
   ready,
@@ -55,7 +66,19 @@ export type Command =
       signature?: string;
       summary?: string;
       body?: string;
-    };
+      findings?: string;
+      bundle?: boolean;
+    }
+  | { kind: "findings" | "resume"; id: string }
+  | {
+      kind: "repair";
+      id: string;
+      thread?: string;
+      commit?: string;
+      summary?: string;
+    }
+  | { kind: "confirm"; id: string; thread?: string }
+  | { kind: "hold"; id: string; reason?: string };
 export type RunResults = {
   issue: Awaited<ReturnType<typeof issue>>;
   init: Awaited<ReturnType<typeof initialize>>;
@@ -69,6 +92,11 @@ export type RunResults = {
   verify: Awaited<ReturnType<typeof verify>>;
   ready: Awaited<ReturnType<typeof ready>>;
   review: Awaited<ReturnType<typeof review>>;
+  findings: Awaited<ReturnType<typeof findings>>;
+  repair: Awaited<ReturnType<typeof repair>>;
+  confirm: Awaited<ReturnType<typeof confirm>>;
+  hold: Awaited<ReturnType<typeof hold>>;
+  resume: Awaited<ReturnType<typeof resume>>;
   readiness: Awaited<ReturnType<typeof readiness>>;
   checks: Awaited<ReturnType<typeof checks>>;
   merge: Awaited<ReturnType<typeof merge>>;
@@ -123,6 +151,7 @@ async function runCommand(command: Command, options: Options) {
     command.kind === "status" ||
     command.kind === "readiness" ||
     command.kind === "checks" ||
+    command.kind === "findings" ||
     (command.kind === "review" && !command.verdict);
   const id =
     command.kind === "recover"
@@ -135,6 +164,7 @@ async function runCommand(command: Command, options: Options) {
     const pending = id === undefined ? undefined : state.lanes[id]?.pending;
     const reviewing =
       command.kind === "review" ||
+      command.kind === "confirm" ||
       (command.kind === "recover" && pending?.kind === "review");
     const role = reviewing ? "reviewer" : "author";
     const { config, policyDigest, policyBranch } = await policy(role);
@@ -146,6 +176,7 @@ async function runCommand(command: Command, options: Options) {
         options,
         userRepository(git.root),
         role,
+        command.kind === "confirm" && !options.dryRun,
       ),
       tracker: () => trackerFor(config, options, userRepository(git.root)),
       policyDigest,
@@ -171,7 +202,7 @@ async function runCommand(command: Command, options: Options) {
         store.holding([`shared.${resource}`], fn, 60000),
     };
     if (id !== undefined && Object.hasOwn(state.lanes, id))
-      if (!["status", "checks", "readiness", "recover"].includes(command.kind))
+      if (!["status", "checks", "readiness", "recover", "findings", "hold", "resume"].includes(command.kind))
         assertSettled(state.lanes[id]!);
     switch (command.kind) {
       case "status":
@@ -196,7 +227,19 @@ async function runCommand(command: Command, options: Options) {
           signature: command.signature,
           summary: command.summary,
           body: command.body,
+          findings: command.findings,
+          bundle: command.bundle,
         });
+      case "findings":
+        return findings(ctx, command.id);
+      case "repair":
+        return repair(ctx, command.id, command);
+      case "confirm":
+        return confirm(ctx, command.id, command.thread);
+      case "hold":
+        return hold(ctx, command.id, command.reason);
+      case "resume":
+        return resume(ctx, command.id);
       case "readiness":
         return readiness(ctx, command.id);
       case "checks":

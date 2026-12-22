@@ -4,7 +4,7 @@ import { LanesError } from "./runtime";
 const help = `tracks — manage changes in isolated Git worktrees
 
 Usage: tracks [global options] <command> [arguments] [options]
-Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready, review, checks, readiness, merge, recover, cleanup
+Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, recover, cleanup
   init [--base BRANCH] [--skip-skill]
   issue show|claim NUMBER
   issue release NUMBER --claim TOKEN
@@ -13,8 +13,13 @@ Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready
   verify ID [--check NAME]
   publish ID [--title TITLE] [--body BODY | --summary TEXT --test TEXT --link closes|relates]
              [--model MODEL] [--label NAME]... [--milestone TITLE]
-  review ID [--verdict approve|request-changes --signature SHA [--body BODY] [--summary JSON]]
-  sync|ready|checks|readiness|merge|cleanup ID
+  review ID [--bundle]
+  review ID --verdict approve|request-changes --signature SHA [--body BODY] [--summary JSON]
+            [--findings JSON|@FILE]
+  repair ID --thread THREAD --summary TEXT [--commit SHA]
+  confirm ID [--thread THREAD]
+  hold ID --reason TEXT
+  sync|ready|findings|resume|checks|readiness|merge|cleanup ID
   recover [ID]
 Global: --repo PATH  --actor ACTOR  --dry-run  --json  --non-interactive  --help  --version
 `;
@@ -50,6 +55,10 @@ function parse(args: string[]): {
     "link",
     "label",
     "milestone",
+    "findings",
+    "thread",
+    "commit",
+    "reason",
   ]);
   const booleans = new Set([
     "json",
@@ -58,6 +67,7 @@ function parse(args: string[]): {
     "help",
     "version",
     "skip-skill",
+    "bundle",
   ]);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -110,7 +120,12 @@ function parse(args: string[]): {
       "milestone",
     ],
     verify: ["check"],
-    review: ["verdict", "signature", "body", "summary"],
+    review: ["verdict", "signature", "body", "summary", "findings", "bundle"],
+    findings: [],
+    repair: ["thread", "commit", "summary"],
+    confirm: ["thread"],
+    hold: ["reason"],
+    resume: [],
     readiness: [],
     checks: [],
     merge: [],
@@ -228,9 +243,28 @@ function parse(args: string[]): {
         signature: str("signature"),
         summary: str("summary"),
         body: str("body"),
+        findings: str("findings"),
+        bundle: flags.has("bundle"),
       };
       break;
     }
+    case "repair":
+      command = {
+        kind,
+        id,
+        thread: str("thread"),
+        commit: str("commit"),
+        summary: str("summary"),
+      };
+      break;
+    case "confirm":
+      command = { kind, id, thread: str("thread") };
+      break;
+    case "hold":
+      command = { kind, id, reason: str("reason") };
+      break;
+    case "findings":
+    case "resume":
     case "sync":
     case "ready":
     case "readiness":

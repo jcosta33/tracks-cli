@@ -30,6 +30,21 @@ export type Config = {
   tracker?: TrackerConfig;
   pullRequest?: PullRequestRules;
   checks: Check[];
+  review: ReviewRules;
+};
+export type ReviewRules = {
+  // Files at the merge base that a reviewer gets beside the patch.
+  include: string[];
+  // Beginnings of paths whose changes are pointed out, such as tests and CI.
+  sensitive: string[];
+  // After this many requests for changes, Tracks advises asking a person. It blocks nothing.
+  roundLimit?: number;
+  // An approval must say what was looked at.
+  requireSummary: boolean;
+  // A request for changes must point at changed lines.
+  requireFindings: boolean;
+  // An approval must wait for the required checks and resolved threads.
+  approveAfterChecks: boolean;
 };
 export const sources = ["summary", "test", "issue"] as const;
 export type PullRequestRules = {
@@ -85,6 +100,7 @@ const keys = new Set([
   "tracker",
   "pullRequest",
   "checks",
+  "review",
 ]);
 export const repositoryName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
@@ -298,6 +314,29 @@ function parsePullRequest(raw: unknown): PullRequestRules {
     milestoneFromIssue: flag(data.milestoneFromIssue, "pullRequest milestoneFromIssue"),
   };
 }
+function parseReview(raw: unknown): ReviewRules {
+  const data = table(raw, "review", [
+    "include",
+    "sensitive",
+    "roundLimit",
+    "requireSummary",
+    "requireFindings",
+    "approveAfterChecks",
+  ]);
+  const include = lines(data.include, "review include");
+  if (include.some((path) => /^\/|\\|:|(^|\/)\.{0,2}(\/|$)/.test(path)))
+    bad("Invalid review include");
+  return {
+    include,
+    sensitive: lines(data.sensitive, "review sensitive"),
+    ...(data.roundLimit === undefined
+      ? {}
+      : { roundLimit: positive(data.roundLimit, "review roundLimit") }),
+    requireSummary: flag(data.requireSummary, "review requireSummary"),
+    requireFindings: flag(data.requireFindings, "review requireFindings"),
+    approveAfterChecks: flag(data.approveAfterChecks, "review approveAfterChecks"),
+  };
+}
 function parseChecks(raw: unknown): Check[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) return bad("Invalid checks");
@@ -450,6 +489,9 @@ export function parseConfig(text: string, root: string): Config {
     data.tracker === undefined
   )
     bad("Taking labels or a milestone from the issue needs a [tracker]");
+  const review = parseReview(data.review ?? {});
+  if (provider === "local" && review.requireFindings)
+    bad("requireFindings needs a provider with review threads");
   if (pullRequest?.labels.model && !naming.required.includes("model"))
     naming.required.push("model");
   return {
@@ -476,6 +518,7 @@ export function parseConfig(text: string, root: string): Config {
     cleanup: bool("cleanup", true),
     protectedBy,
     checks: parseChecks(data.checks),
+    review,
     ...(pullRequest ? { pullRequest } : {}),
     ...(data.commit === undefined ? {} : { commit: parseCommit(data.commit) }),
     ...(data.tracker === undefined

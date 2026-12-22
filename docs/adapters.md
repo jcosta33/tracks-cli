@@ -30,7 +30,7 @@ leaves the board to GitHub.
 
 ## What blocks Sourdaw from switching
 
-The core no longer does. What is left is in the command map: project links, review rounds, delivery receipts and the commands marked To port. Nothing has run against Sourdaw itself yet.
+The core no longer does. What is left is in the command map: project links, delivery receipts and the commands marked To port. Nothing has run against Sourdaw itself yet.
 
 ## Command map
 
@@ -41,8 +41,8 @@ The core no longer does. What is left is in the command map: project links, revi
 | `lane:open`, `lane:identity` | `open`, `claim` | Ported. `claim ID --path PATH` adopts a lane that is already open. |
 | `lane:sync-parent` | `sync` | Ported. |
 | `lane:publish` | `publish`, `ready` | Partial: needs `--project` links. Text rules, labels and milestone are policy, and `lane:publish --test` rules for product changes become a check. |
-| `review:prepare`, `review:publish` | `review` | Partial: needs a bundle on disk and findings on changed lines |
-| `review:repair`, `review:confirm` | `review repair`, `review confirm` | To port |
+| `review:prepare`, `review:publish` | `review` | Ported as `review --bundle` and `review --findings`. The structured dossier is not: Sourdaw found that it could check its shape but not its truth. `verify` records what Tracks ran itself. |
+| `review:repair`, `review:confirm` | `repair`, `confirm` | Ported. `findings` lists the threads. |
 | `deliver` | `readiness`, `merge` | Partial: needs the manual test report, check provenance, a receipt and issue completion |
 | `deliver --recover-lock`, `review:publish:recover` | `recover` | Ported. A lock ends with the command that held it, so there is no lock to recover. |
 | `lane:cleanup`, `lane:remove`, `lane:strand`, `lane:prune` | `cleanup` | Partial: needs abandoned work, artifact pruning and a scheduled run |

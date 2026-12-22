@@ -28,6 +28,24 @@ export type HostedReview = {
   state: string;
   body: string;
 };
+// A finding to attach to a changed line, on the new or the old version of the file.
+export type Finding = {
+  path: string;
+  line: number;
+  side: "new" | "old";
+  text: string;
+};
+export type ReviewThread = {
+  id: string;
+  resolved: boolean;
+  path: string;
+  // Undefined when the line is gone from the current change.
+  line?: number;
+  // The revision the thread was started on.
+  head: string;
+  // Oldest first, and complete. A deleted account has no author.
+  comments: { author?: string; body: string }[];
+};
 export type HostedCheck = {
   name: string;
   source: "check-run" | "status";
@@ -75,12 +93,16 @@ export interface Host {
   authenticatedActor(): Promise<string>;
   unresolvedThreads(n: number): Promise<number>;
   reviews(n: number): Promise<HostedReview[]>;
+  threads(n: number): Promise<ReviewThread[]>;
+  reply(threadId: string, body: string): Promise<void>;
+  resolveThread(threadId: string): Promise<void>;
   submitReview(
     n: number,
     input: {
       head: string;
       verdict: "approve" | "request-changes";
       body: string;
+      findings?: Finding[];
     },
   ): Promise<HostedReview>;
   checks(head: string): Promise<HostedCheck[]>;

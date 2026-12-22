@@ -147,6 +147,43 @@ tracks review example --verdict approve --signature "$SIGNATURE" \
   --summary '{"scope":"Import","checks":"Round trip passed","limitations":"No large files"}'
 ```
 
+### Findings, repairs and rounds
+
+- `tracks review ID --bundle` writes the review into a folder instead of the output: `patch.diff`, a
+  `manifest.json` with the evidence, changed files, checks and earlier findings, and
+  `since-last-review.diff` when an earlier commit was reviewed. That last file helps to find what
+  changed. The reviewer still judges the whole patch.
+- A request for changes can point at changed lines:
+
+  ```sh
+  tracks review example --verdict request-changes --signature "$SIGNATURE" \
+    --findings '[{"path":"src/a.ts","line":12,"text":"Fails for an empty list"}]'
+  ```
+
+  `side` is `new` by default, or `old` for a removed line. `--findings @FILE` reads a file. Every
+  line is checked before anything is sent.
+- `tracks findings ID` lists the threads on the pull request.
+- `tracks repair ID --thread THREAD --summary TEXT [--commit SHA]` is the author's record, on the
+  thread, of the published commit that answers a finding. It leaves the thread open.
+- `tracks confirm ID [--thread THREAD]` is the reviewer's agreement. It resolves the threads that
+  the reviewer started and that have such a record, and lists the others with the reason. Look at
+  the repairs first: Tracks checks that the commit exists and is newer than the finding, not that it
+  works. A GitHub App needs write access to contents for this.
+- `tracks hold ID --reason TEXT` marks a track as waiting for a person, which blocks `ready` and
+  `merge` until `tracks resume ID`. Use it instead of guessing.
+
+```toml
+[review]
+include = ["AGENTS.md"]      # copied into the bundle, as they are at the merge base
+sensitive = ["test/", ".github/"] # changes below these paths are listed in review and readiness
+roundLimit = 5               # from then on, advise asking the person; blocks nothing
+requireSummary = true        # an approval needs --summary
+requireFindings = true       # a request for changes needs --findings
+approveAfterChecks = true    # an approval waits for required checks and resolved threads
+```
+
+All of these are off by default.
+
 ## Policy and state
 
 `init` writes a minimal version 1 TOML file and installs the repository skill

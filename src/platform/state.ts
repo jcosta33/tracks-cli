@@ -78,6 +78,10 @@ export type Lane = TrackDetails & {
   // onto is the base commit the result landed on. Tracks merged by older versions lack it.
   merged?: { head: string; result: string; onto?: string };
   reviews: Receipt[];
+  // How often a local reviewer asked for changes. A host keeps its own history.
+  rounds?: number;
+  // Set while the track waits for a person.
+  hold?: { reason: string; at: string };
   // The latest run of each check.
   verified?: Verification[];
   // The unfinished operation on this track, written before its first outside effect.
@@ -213,6 +217,14 @@ function decode(raw: string): State {
       )
         throw 0;
       if (!l.reviews.every(receipt)) throw 0;
+      if (
+        (l.rounds !== undefined && !Number.isSafeInteger(l.rounds)) ||
+        (l.hold !== undefined &&
+          (!object(l.hold) ||
+            typeof l.hold.reason !== "string" ||
+            typeof l.hold.at !== "string"))
+      )
+        throw 0;
       if (
         l.verified !== undefined &&
         (!Array.isArray(l.verified) || !l.verified.every(verification))

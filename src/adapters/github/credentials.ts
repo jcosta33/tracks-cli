@@ -40,6 +40,11 @@ const permissions: Record<
   },
   operator: { needed: { issues: "write" }, optional: { contents: "read" } },
 };
+// GitHub lets an App resolve a review thread only with write access to contents.
+const resolver = {
+  needed: { pull_requests: "write", contents: "write" },
+  optional: permissions.reviewer.optional,
+};
 const rank = (level: unknown) => ["read", "write", "admin"].indexOf(String(level));
 
 function appToken(appId: string, key: KeyObject): string {
@@ -59,6 +64,7 @@ async function mint(
   role: Role,
   repository: string,
   request: Request,
+  resolves: boolean,
 ): Promise<string> {
   let key: KeyObject;
   const pem = readPrivate(identity.privateKeyFile, 0o077);
@@ -73,7 +79,7 @@ async function mint(
     refuse(`The ${role} App is ${slug}[bot], not ${identity.login}`);
   const installation = `app/installations/${identity.installationId}`;
   const granted = field(await request(installation, "GET", jwt), "permissions");
-  const { needed, optional } = permissions[role];
+  const { needed, optional } = resolves ? resolver : permissions[role];
   const has = ([name, level]: [string, string]) =>
     rank(field(granted, name)) >= rank(level);
   const missing = Object.entries(needed).filter((p) => !has(p));
@@ -84,8 +90,8 @@ async function mint(
   const minted = await request(`${installation}/access_tokens`, "POST", jwt, {
     repositories: [repository.split("/")[1]],
     permissions: {
-      ...needed,
       ...Object.fromEntries(Object.entries(optional).filter(has)),
+      ...needed,
     },
   });
   const token = field(minted, "token");
@@ -112,6 +118,7 @@ export function credentialFor(
   repository: string,
   request: Request,
   signal?: AbortSignal,
+  resolves = false,
 ): Credential {
   let token: Promise<string> | undefined;
   return {
@@ -119,7 +126,7 @@ export function credentialFor(
     token: () =>
       (token ??=
         identity.kind === "app"
-          ? mint(identity, role, repository, request)
+          ? mint(identity, role, repository, request, resolves)
           : commandToken(identity, role, request, signal)),
   };
 }
