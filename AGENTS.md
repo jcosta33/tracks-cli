@@ -18,11 +18,11 @@ Tracks serves any repository. Workflow rules live in commands, services sit behi
 
 `src/commands/bootstrap.ts` may also import `src/skill.ts`, the skill text that `tracks init` installs.
 
-`test/architecture.test.ts` enforces this table. It also refuses a provider check in a command and Sourdaw's name anywhere in `src`. When it fails, move the code to the right layer. Change the test only together with this table, for a reason written in the commit.
+`test/architecture.test.ts` enforces this table. It also refuses packages, network or process access outside their layer, a provider check in a command, and Sourdaw's name anywhere in `src`. When it fails, move the code to the right layer. Change the test only together with this table, for a reason written in the commit.
 
 - A command asks a port for what it needs. It never asks which service is behind it.
 - An adapter translates and refuses partial or malformed data. It makes no workflow decision.
-- A write to a service is confirmed by reading it back. An unclear outcome is reported as unknown with the command that recovers it, never as success or failure.
+- A status, claim, review or merge write is confirmed by reading it back. An unclear outcome is reported as unknown with the command that recovers it, never as success or failure.
 - A project's difference becomes a policy setting whose default suits a repository that has never heard of that project.
 
 [Adapters and the Sourdaw port](docs/adapters.md) lists the seams, the known gaps and what is ported.

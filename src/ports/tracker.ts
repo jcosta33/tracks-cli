@@ -30,7 +30,8 @@ export interface Tracker {
   read(id: string): Promise<Issue>;
   // Oldest first, and complete: an adapter refuses instead of returning a partial history.
   events(id: string): Promise<IssueEvent[]>;
-  // Refuses unless the issue is open and in the expected state when the write is made.
+  // Reads the issue right before writing. Unless it is open and in the expected state, throws
+  // TRACKER_STATE without writing. Services without a conditional write leave a short gap.
   setState(id: string, state: WorkState, expected: WorkState): Promise<void>;
   comment(id: string, body: string): Promise<{ id: string }>;
   editComment(commentId: string, body: string): Promise<void>;

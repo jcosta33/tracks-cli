@@ -24,6 +24,16 @@ const layers: [RegExp, RegExp[]][] = [
   [skill, []],
 ];
 
+// Packages stay out of the binary, and only one layer touches each outside resource.
+const node = /^node:(crypto|fs|fs\/promises|path)$/;
+const externals: [RegExp, RegExp[]][] = [
+  [runtime, []],
+  [ports, []],
+  [skill, []],
+  [platform, [node, /^node:child_process$/, /^bun:sqlite$/]],
+  [/^src\//, [node]],
+];
+
 function specifiers(source: string): (string | undefined)[] {
   const found: (string | undefined)[] = [];
   const literal = (node: ts.Node | undefined) =>
@@ -56,12 +66,29 @@ function specifiers(source: string): (string | undefined)[] {
   return found;
 }
 
+// Uses of loaders, the network and the provider setting, whatever syntax reaches them.
+function names(source: string): Set<string> {
+  const found = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isIdentifier(node)) found.add(node.text);
+    else if (ts.isStringLiteralLike(node)) found.add(JSON.stringify(node.text));
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile("module.ts", source, ts.ScriptTarget.Latest, true));
+  return found;
+}
+
 function violations(path: string, source: string): string[] {
   const module = path.replace(/\.ts$/, "");
+  const used = names(source);
   const found: string[] = [];
   if (/sourdaw/i.test(source)) found.push(`${path}: names a project`);
-  if (path.startsWith("src/commands/") && source.includes("config.provider"))
+  if (path.startsWith("src/commands/") && used.has('"github"'))
     found.push(`${path}: checks the provider`);
+  if (used.has("require") || /^\/\/\/\s*<reference/m.test(source))
+    found.push(`${path}: loads code outside an import`);
+  if (!path.startsWith("src/adapters/") && used.has("fetch"))
+    found.push(`${path}: uses the network`);
   const layer = layers.find(([pattern]) => pattern.test(module));
   if (!layer) return [...found, `${path}: not in the layer table`];
   for (const specifier of specifiers(source)) {
@@ -75,7 +102,12 @@ function violations(path: string, source: string): string[] {
         .replace(/\.ts$/, "");
       if (!layer[1].some((pattern) => pattern.test(target)))
         found.push(`${path}: may not import ${target}`);
-    }
+    } else if (
+      !externals
+        .find(([pattern]) => pattern.test(module))![1]
+        .some((pattern) => pattern.test(specifier))
+    )
+      found.push(`${path}: may not import ${specifier}`);
   }
   return found;
 }
@@ -87,7 +119,8 @@ test("every source file respects the layer table", () => {
     encoding: "utf8",
   })
     .map((file) => `src/${file.replaceAll("\\", "/")}`)
-    .filter((file) => file.endsWith(".ts"));
+    // Any other source file, such as .js or .tsx, is reported as unlisted.
+    .filter((file) => /\.[^/]+$/.test(file));
   expect(files).toContain("src/adapters/github/host.ts");
   expect(
     files.flatMap((file) =>
@@ -112,6 +145,25 @@ test("reports a forbidden import", () => {
   ]);
 });
 
+test("reports packages, other loaders, the network and processes", () => {
+  const file = "src/commands/x.ts";
+  for (const specifier of ["/abs/src/adapters/index", "src/adapters", "left-pad", "node:child_process", "node:http"])
+    expect(violations(file, `import "${specifier}";`)).toEqual([
+      `${file}: may not import ${specifier}`,
+    ]);
+  for (const source of ["const q = require;", "import.meta.require(x);", '/// <reference path="x" />'])
+    expect(violations(file, source)).toEqual([
+      `${file}: loads code outside an import`,
+    ]);
+  expect(violations(file, "globalThis.fetch(url);")).toEqual([
+    `${file}: uses the network`,
+  ]);
+  expect(violations("src/runtime.ts", 'import "node:fs";')).toEqual([
+    "src/runtime.ts: may not import node:fs",
+  ]);
+  expect(violations("src/platform/git.ts", 'import "node:child_process";')).toEqual([]);
+});
+
 test("reports an unlisted file", () => {
   expect(violations("src/helpers.ts", "")).toEqual([
     "src/helpers.ts: not in the layer table",
@@ -130,6 +182,9 @@ test("reports a dynamic import", () => {
 test("reports a provider check and a project name", () => {
   expect(
     violations("src/commands/x.ts", 'ctx.config.provider === "github";'),
+  ).toEqual(["src/commands/x.ts: checks the provider"]);
+  expect(
+    violations("src/commands/x.ts", "ctx.host?.name === 'github';"),
   ).toEqual(["src/commands/x.ts: checks the provider"]);
   expect(violations("src/runtime.ts", "// Sourdaw")).toEqual([
     "src/runtime.ts: names a project",

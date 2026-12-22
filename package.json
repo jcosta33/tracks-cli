@@ -6,7 +6,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "bun scripts/build.ts",
-    "test": "bun test ./test",
+    "test": "bun scripts/test.ts",
     "test:standalone": "bun test ./probes/standalone.test.ts"
   },
   "devDependencies": {

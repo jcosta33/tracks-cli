@@ -302,7 +302,9 @@ test("repeating an old release does not disturb newer work", async () => {
   const hub = fakeGitHub("In progress");
   hub.add(releasedBody(T1));
   hub.add(releasedBody(T2));
-  expect((await run(hub, "release", T1)).statusChanged).toBe(false);
+  const repeat = await run(hub, "release", T1);
+  expect(repeat.statusChanged).toBe(false);
+  expect(repeat.note).toContain("by hand");
   expect(hub.status).toBe("In progress");
 });
 
@@ -325,13 +327,45 @@ test("a status changed just before the write is not overwritten", async () => {
   };
   await expect(run(hub, "release", T1)).rejects.toThrow("is In review, not In progress");
   expect(hub.status).toBe("In review");
+  const taken = fakeGitHub();
+  reads = 0;
+  taken.before = (call) => {
+    if (call === "READ" && ++reads === 3) taken.status = "In progress";
+  };
+  await expect(run(taken, "claim")).rejects.toThrow("is In progress, not Todo");
+  expect(taken.status).toBe("In progress");
+  expect(taken.timeline).toEqual([]);
   const closing = fakeGitHub();
   reads = 0;
   closing.before = (call) => {
     if (call === "READ" && ++reads === 3) closing.open = false;
   };
   await expect(run(closing, "claim")).rejects.toThrow("is closed");
-  expect(closing.writes).toEqual(["POST"]);
+  expect(closing.writes).toEqual(["POST", "DELETE"]);
+});
+
+test("a slow release does not undo a claim made after a parallel run finished it", async () => {
+  const hub = fakeGitHub("In progress");
+  hub.add(claimBody(T1));
+  let reads = 0;
+  let raced = false;
+  let rival: any;
+  // The second status read comes after the release is written. Let the other run finish the
+  // release and a rival claim the issue just before it.
+  const handle = hub.handle.bind(hub);
+  hub.handle = async (url, init) => {
+    if (!raced && url.pathname === "/graphql" && ++reads === 2) {
+      raced = true;
+      await run(hub, "release", T1);
+      rival = await run(hub, "claim");
+    }
+    return handle(url, init);
+  };
+  const slow = await run(hub, "release", T1);
+  expect(slow).toMatchObject({ statusChanged: false });
+  expect(slow.note).toContain("Still claimed");
+  expect(hub.status).toBe("In progress");
+  expect((await run(hub, "show")).claims).toMatchObject([{ token: rival.token }]);
 });
 
 test("a failed withdrawal prints the release that finishes it", async () => {

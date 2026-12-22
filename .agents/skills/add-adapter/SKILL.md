@@ -9,7 +9,7 @@ A port in `src/ports` says what commands need in Tracks' own words. An adapter i
 
 ## A new service
 
-1. Read the port and the GitHub adapter. Check in the service's documentation that it can meet every promise in the port's comments, such as a complete history or a write that is refused when the state has moved. If it cannot, stop and say which promise fails. Do not weaken the port to fit.
+1. Read the port and the GitHub adapter. Check in the service's documentation that it can meet every promise in the port's comments, such as a complete history or refusing a status write when the state has moved. If it cannot, stop and say which promise fails. Do not weaken the port to fit.
 2. Add the provider name and its settings to `src/platform/config.ts`. Unknown keys and impossible combinations are refused.
 3. Implement the port in its own folder. Validate every field you read. Follow pagination to the end or refuse. Keep tokens out of errors.
 4. Choose the adapter in `src/adapters/index.ts`. This is the only place that maps a provider name to code.

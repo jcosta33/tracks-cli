@@ -61,7 +61,7 @@ These are differences in Tracks' core. More commands alone would not fix them.
 | `deliver --recover-lock`, `review:publish:recover` | `recover` | Partial: needs per-track journals |
 | `lane:cleanup`, `lane:remove`, `lane:strand`, `lane:prune` | `cleanup` | Partial: needs abandoned work, artifact pruning and a scheduled run |
 | `branch:prune`, `pr:supersede`, `pr:retire` | `prune`, `supersede`, `retire` | To port |
-| `ruleset:harden` | `doctor` | Report only. Changing repository settings stays a manual step. |
+| `ruleset:harden` | `readiness`, `merge` | Partial: both refuse an unprotected base. Changing repository settings stays a manual step. |
 | `trustedGithubWriteBootstrap.ts` | none | Not needed in this form. It protects scripts that live in the repository from being edited by a lane. A separately installed binary is not lane code. |
 
 Not ported because they are already retired, one-off or diagnostic: `issue:migrate-status`,
