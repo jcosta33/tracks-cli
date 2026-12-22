@@ -77,6 +77,8 @@ const locking = new Set(["config", "update-ref", "fetch"]);
 export function heldElsewhere(args: readonly string[], err: string): boolean {
   if (locking.has(args[0]!) && /(\.lock'?: File exists|could not lock config file)/.test(err))
     return true;
+  // This only reads, and fails when it meets a worktree that another command is still adding.
+  if (args[0] === "worktree" && args[1] === "list") return true;
   // Windows refuses to open the configuration while another command replaces it. Git then ends
   // before it starts, so any command is safe to repeat. Other output means that it did start.
   const lines = err.trim().split(/\r?\n/);

@@ -151,6 +151,7 @@ test("only a command that never started is repeated", () => {
   expect(heldElsewhere(["ls-tree"], denied + denied + fatal)).toBe(true);
   expect(heldElsewhere(["worktree", "add"], `Preparing worktree\n${denied}${fatal}`)).toBe(false);
   expect(heldElsewhere(["ls-tree"], denied)).toBe(false);
+  expect(heldElsewhere(["worktree", "list", "--porcelain"], "fatal: other")).toBe(true);
   expect(heldElsewhere(["fetch"], "error: could not lock config file .git/config")).toBe(true);
   expect(heldElsewhere(["merge"], "fatal: Unable to create 'x/index.lock': File exists.")).toBe(false);
 });
