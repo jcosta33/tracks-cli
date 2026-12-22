@@ -104,6 +104,7 @@ export class Git {
     for (let wait = 50; ; wait *= 2) {
       const result = await command(args, cwd, this.signal, extra, this.withoutTokens);
       if (!result.code || wait > 1600 || !heldElsewhere(args, result.err)) return result;
+      console.error("DIAGNOSE retry", wait, args, result.err);
       await new Promise((done) => setTimeout(done, wait));
     }
   }
