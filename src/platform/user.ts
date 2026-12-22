@@ -128,15 +128,31 @@ export function readPrivate(path: string, forbidden: number): string {
     return bad(`Cannot read ${path}`);
   }
 }
+function userRepositories(): UserRepository[] {
+  const path = userConfigPath();
+  if (!lstatSync(path, { throwIfNoEntry: false }))
+    return process.env.LANES_USER_CONFIG === undefined
+      ? []
+      : bad(`LANES_USER_CONFIG names ${path}, which does not exist`);
+  return parseUserConfig(readPrivate(path, 0o022));
+}
 // The entry for the primary checkout at root, if the person has one.
 export function userRepository(root: string): UserRepository | undefined {
-  const path = userConfigPath();
-  if (!lstatSync(path, { throwIfNoEntry: false })) return undefined;
-  return parseUserConfig(readPrivate(path, 0o022)).find((entry) => {
+  return userRepositories().find((entry) => {
     try {
       return realpathSync(entry.path) === root;
     } catch {
       return false;
     }
   });
+}
+// A moved or second checkout would otherwise lose its accounts and trusted policy unnoticed.
+export function assertNotListedElsewhere(repository: string): void {
+  const entry = userRepositories().find(
+    (r) => r.repository.toLowerCase() === repository.toLowerCase(),
+  );
+  if (entry)
+    bad(
+      `${repository} is configured for ${entry.path}; add this checkout to the user configuration`,
+    );
 }

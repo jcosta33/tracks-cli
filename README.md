@@ -299,9 +299,12 @@ command = ["gh", "auth", "token", "--user", "jo"]
 - An identity is a GitHub App or a command that prints a token. Tracks checks that it signs in as
   `login`. App tokens are limited to this repository and to what the role needs.
 - Once any identity is listed, a role without one is refused. Tracks never falls back to the
-  environment or to another role.
-- Git pushes and fetches use the same account over HTTPS. Git hooks do not run for them, because a
-  hook in the repository could read the token.
+  environment or to another role for work. Any listed account may read the policy. A second
+  checkout of a listed repository is refused until it is listed too.
+- Git pushes and fetches use the same account over HTTPS. They run apart from the repository's own
+  Git settings and hooks, because work in the repository can change those and could take the token.
+  Uploads that rely on a hook, such as Git LFS, are therefore not made.
+- An App on a private repository also needs to read contents, checks and commit statuses.
 - With `policyBranch` every command except `init` needs the network, and `lanes.policyRef` is not
   used.
 - The file must not be writable by other accounts, and private keys must not be readable by them.
@@ -350,7 +353,7 @@ tokens. An App account must always be listed, such as `my-app[bot]`. See
 ### Ownership and recovery
 
 - Git identity or `--actor` identifies the operator. Local identities are
-  cooperative labels. Keep credentials in the environment.
+  cooperative labels. Keep credentials out of the repository.
 - `claim` can adopt a clean checkout when its base is integrated. The first safe claim reserves ownership.
 - Tracks stores mutable state under the Git common directory. Use `tracks recover ID`
   to reconcile a pending operation and inspect its result before continuing. The ID can be left

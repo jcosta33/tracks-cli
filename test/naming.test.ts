@@ -123,6 +123,12 @@ test("a checkout somebody else made is adopted where it is", () =>
     const path = join(root, "elsewhere");
     git(repo, "worktree", "add", "-q", "-b", "agent/old/thing", path);
     const head = await commit(path, "work.txt");
+    git(repo, "worktree", "add", "-q", "-b", "policy", join(root, "rules"));
+    git(repo, "config", "lanes.policyRef", "refs/heads/policy");
+    await expect(
+      as({ kind: "claim", id: "rules", path: join(root, "rules") }),
+    ).rejects.toThrow("policy branch");
+    git(repo, "config", "lanes.policyRef", "refs/heads/main");
     await expect(as({ kind: "claim", id: "thing" })).rejects.toThrow("No eligible");
     await expect(as({ kind: "claim", id: "thing", path: repo })).rejects.toThrow("primary");
     await expect(

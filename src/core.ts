@@ -1,6 +1,10 @@
 import { discoverGit } from "./platform/git";
 import { loadConfig, type Policy } from "./platform/config";
-import { userRepository } from "./platform/user";
+import {
+  assertNotListedElsewhere,
+  userRepository,
+  type Role,
+} from "./platform/user";
 import { initialize, doctor } from "./commands/bootstrap";
 import { Store, type State } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
@@ -78,17 +82,19 @@ async function runCommand(command: Command, options: Options) {
       skipSkill: command.skipSkill,
       dryRun: options.dryRun,
     });
-  const policy = async (): Promise<Policy> => {
+  const policy = async (role: Role = "author"): Promise<Policy> => {
     const user = userRepository(git.root);
     const loaded = await loadConfig(
       git,
-      user?.policyBranch ? () => hostedPolicy(user, options) : undefined,
+      user?.policyBranch ? () => hostedPolicy(user, options, role) : undefined,
     );
     for (const name of [
       loaded.config.repository,
       loaded.config.tracker?.repository,
     ])
-      if (user && name && name.toLowerCase() !== user.repository.toLowerCase())
+      if (!name) continue;
+      else if (!user) assertNotListedElsewhere(name);
+      else if (name.toLowerCase() !== user.repository.toLowerCase())
         throw new LanesError(
           "INVALID_USER_CONFIG",
           `Policy names ${name}, but this checkout is configured for ${user.repository}`,
@@ -100,11 +106,11 @@ async function runCommand(command: Command, options: Options) {
       host: (config) => hostFor(config, options, userRepository(git.root)),
       trackerAuthenticated: (config) =>
         trackerAuthenticated(config, userRepository(git.root)),
-      policy,
+      policy: () => policy(),
     });
   // Issue claims live on the tracker, so a pending track operation never blocks them.
   if (command.kind === "issue") {
-    const { config } = await policy();
+    const { config } = await policy("operator");
     const tracker = trackerFor(config, options, userRepository(git.root));
     return issue(command, config, options, tracker);
   }
@@ -122,12 +128,13 @@ async function runCommand(command: Command, options: Options) {
         ? command.id
         : undefined;
   const execute = async () => {
-    const { config, policyDigest } = await policy();
     const state = store.read();
     const pending = id === undefined ? undefined : state.lanes[id]?.pending;
     const reviewing =
       command.kind === "review" ||
       (command.kind === "recover" && pending?.kind === "review");
+    const role = reviewing ? "reviewer" : "author";
+    const { config, policyDigest, policyBranch } = await policy(role);
     const ctx: Context = {
       git,
       config,
@@ -135,10 +142,11 @@ async function runCommand(command: Command, options: Options) {
         config,
         options,
         userRepository(git.root),
-        reviewing ? "reviewer" : "author",
+        role,
       ),
       policyDigest,
-      policy,
+      policyBranch,
+      policy: () => policy(role),
       options,
       state,
       save(lane, check) {

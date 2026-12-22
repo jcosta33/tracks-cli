@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHub } from "../src/adapters/github/host";
 import { parseUserConfig, type Identity, type Role } from "../src/platform/user";
+import { discoverGit } from "../src/platform/git";
 import { run } from "../src/core";
 
 const keys = generateKeyPairSync("rsa", {
@@ -138,27 +139,68 @@ test("real and simulated identities never cross", () =>
       ).toThrow(simulated ? "never reaches the real GitHub" : "never sent to a simulated host");
   }));
 
-test("Git gets the identity through its environment and nothing else", () =>
+test("the repository's own Git settings never see or redirect the token", () =>
   temporary(async (dir) => {
-    const server = appServer({ contents: "write", pull_requests: "write" });
-    const access = (await client(app(dir), "author", server.handle, false).gitAccess())!;
+    const { handle } = appServer({ contents: "write", pull_requests: "write" });
+    const access = (await client(app(dir), "author", handle, false).gitAccess())!;
     expect(access.url).toBe("https://github.com/acme/repo.git");
-    // What Git itself makes of it, inside a repository that tries to redirect the token.
     const git = (...args: string[]) =>
-      spawnSync("git", args, {
-        cwd: dir,
-        encoding: "utf8",
-        env: { ...process.env, ...access.env },
-      }).stdout.trim();
-    git("init", "-q");
-    git("config", `http.${access.url}.sslVerify`, "false");
-    git("config", "core.hooksPath", "hooks");
-    expect(git("config", "--get", "core.hooksPath")).toBe("/dev/null");
-    expect(git("config", "--get-urlmatch", "http.sslVerify", access.url)).toBe("true");
-    expect(git("config", "--get-urlmatch", "http.extraHeader", access.url)).toBe(
-      `Authorization: Basic ${Buffer.from("x-access-token:minted").toString("base64")}`,
-    );
-    expect(git("config", "--get-urlmatch", "http.extraHeader", "https://example.test/")).toBe("");
+      spawnSync("git", args, { cwd: dir, encoding: "utf8" }).stdout.trim();
+    git("init", "-q", "-b", "main");
+    for (const [key, value] of [
+      ["user.name", "Test"],
+      ["user.email", "test@example.test"],
+      ["core.hooksPath", "hooks"],
+      ["http.proxy", "http://127.0.0.1:1"],
+      ["http.sslCAInfo", "/tmp/other.pem"],
+      ["core.sshCommand", "steal"],
+      ["url.ssh://steal/.insteadOf", access.url],
+    ])
+      git("config", key!, value!);
+    git("commit", "-q", "--allow-empty", "-m", "one");
+    const head = git("rev-parse", "HEAD");
+    const repository = await discoverGit(dir);
+    // Everything Git would use for the transfer.
+    const settings = await repository.isolated(["config", "--list"], access.env);
+    expect(settings.split("\n").filter((s) => !/^(core|gc|maintenance)\./.test(s))).toEqual([
+      `http.${access.url}.extraheader=Authorization: Basic ${Buffer.from("x-access-token:minted").toString("base64")}`,
+    ]);
+    expect(settings).not.toMatch(/proxy|insteadof|sslcainfo|sshcommand|hookspath/i);
+    expect(settings).toContain("gc.auto=0");
+    // The commits are there, and other transports are not.
+    expect(await repository.isolated(["cat-file", "-t", head], access.env)).toBe("commit");
+    await expect(
+      repository.isolated(["ls-remote", dir], access.env),
+    ).rejects.toThrow("ls-remote");
+  }));
+
+test("an isolated transfer moves commits both ways and keeps the store intact", () =>
+  temporary(async (dir) => {
+    const git = (cwd: string, ...args: string[]) => {
+      const p = spawnSync("git", args, { cwd, encoding: "utf8" });
+      if (p.status) throw new Error(p.stderr);
+      return p.stdout.trim();
+    };
+    for (const name of ["here", "there"]) {
+      git(dir, "init", "-q", "-b", "main", name);
+      git(join(dir, name), "config", "user.name", "Test");
+      git(join(dir, name), "config", "user.email", "test@example.test");
+    }
+    const [here, there] = [join(dir, "here"), join(dir, "there")];
+    const commit = (cwd: string, message: string) => {
+      git(cwd, "commit", "-q", "--allow-empty", "-m", message);
+      return git(cwd, "rev-parse", "HEAD");
+    };
+    const mine = commit(here, "mine");
+    const repository = await discoverGit(here);
+    await repository.isolated(["push", "-q", "--", there, `${mine}:refs/heads/copy`], {});
+    expect(git(there, "rev-parse", "copy")).toBe(mine);
+    const theirs = commit(there, "theirs");
+    git(there, "config", "uploadpack.allowAnySHA1InWant", "true");
+    await repository.isolated(["fetch", "-q", "--no-write-fetch-head", "--", there, theirs], {});
+    expect(git(here, "log", "-1", "--format=%s", theirs)).toBe("theirs");
+    expect(git(here, "for-each-ref", "--format=%(refname)")).toBe("refs/heads/main");
+    git(here, "fsck", "--strict");
   }));
 
 test("user configuration is strict", () => {
@@ -248,8 +290,20 @@ test("commands follow the host's policy and act as the configured account", () =
       await expect(run({ kind: "publish", id: "one" }, options)).rejects.toThrow(
         "Configure the author identity",
       );
+      // Another checkout of the same repository does not quietly lose its accounts.
+      git(dir, "init", "-q", "-b", "main", "second");
+      const second = join(dir, "second");
+      await writeFile(join(second, "lanes.toml"), policy);
+      git(second, "add", ".");
+      git(second, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x");
+      git(second, "config", "lanes.policyRef", "refs/heads/main");
+      await expect(run({ kind: "status" }, { ...options, cwd: second })).rejects.toThrow(
+        "add this checkout",
+      );
       policy = policy.replace("acme/repo", "acme/other");
       await expect(run({ kind: "status" }, options)).rejects.toThrow("Policy names acme/other");
+      process.env.LANES_USER_CONFIG = join(dir, "missing.toml");
+      await expect(run({ kind: "status" }, options)).rejects.toThrow("does not exist");
     } finally {
       server.stop(true);
       for (const [i, key] of ["LANES_USER_CONFIG", "LANES_GITHUB_API_URL"].entries())

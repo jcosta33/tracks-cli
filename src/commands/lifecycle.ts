@@ -11,8 +11,8 @@ import {
   begin,
   complete,
   currentTarget,
+  ensureCommit,
   laneFor,
-  remoteGit,
 } from "./context";
 import { LanesError } from "../runtime";
 import { trackDetails, trackNames } from "./naming";
@@ -46,6 +46,8 @@ function assertReservable(
   state: State,
   wanted: Pick<Lane, "id" | "branch" | "path">,
 ): void {
+  if ([ctx.config.base, ctx.policyBranch].includes(wanted.branch))
+    fail("A track cannot use the base or the policy branch");
   if (Object.hasOwn(state.lanes, wanted.id))
     fail("Track ID is already reserved");
   const lanes = Object.values(state.lanes);
@@ -68,14 +70,20 @@ async function fetchBase(ctx: Context, lane: Lane): Promise<void> {
   const remote = await assertRemote(ctx, false);
   if (ctx.options.dryRun) return;
   // Git refuses two fetches that update the same ref at once.
-  await ctx.exclusive("fetch", () =>
-    remoteGit(ctx, remote, (from) => [
-      "fetch",
-      "--no-tags",
-      from,
-      `+refs/heads/${ctx.config.base}:refs/remotes/${remote}/${ctx.config.base}`,
-    ]),
-  );
+  const tracking = `refs/remotes/${remote}/${ctx.config.base}`;
+  await ctx.exclusive("fetch", async () => {
+    if (await ctx.host!.gitAccess()) {
+      const tip = await ctx.host!.branchHead(ctx.config.base);
+      await ensureCommit(ctx, remote, tip);
+      await ctx.git.exec(["update-ref", tracking, tip]);
+    } else
+      await ctx.git.exec([
+        "fetch",
+        "--no-tags",
+        remote,
+        `+refs/heads/${ctx.config.base}:${tracking}`,
+      ]);
+  });
 }
 export async function status(ctx: Context) {
   const lanes = [];
@@ -253,7 +261,6 @@ export async function claim(
   )
     return fail("No eligible isolated worktree at the configured path");
   const branch = found!.branch.slice("refs/heads/".length);
-  if (branch === ctx.config.base) fail("Cannot claim the base branch");
   Object.assign(lane, { branch, path });
   assertReservable(ctx, ctx.state, lane);
   const head = await assertCheckout(ctx, lane, true);
@@ -313,7 +320,7 @@ export async function sync(ctx: Context, id: string) {
   const landed = lane.parent && laneFor(ctx, lane.parent).merged;
   if (
     landed &&
-    !(await ctx.git.isAncestor(target.sha, before)) &&
+    !(await ctx.git.isAncestor(landed.result, before)) &&
     !(await ctx.git.isAncestor(landed.head, target.sha))
   ) {
     // The parent landed as new commits, for example squashed. Once this track holds the parent's

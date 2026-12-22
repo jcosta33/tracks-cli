@@ -501,28 +501,16 @@ export class GitHub implements Host {
     const basic = Buffer.from(
       `x-access-token:${await this.credential.token()}`,
     ).toString("base64");
-    // The environment keeps the token off the command line. The repository's own configuration
-    // is writable by the work in it, so hooks are off and the transport settings are fixed for
-    // exactly this address, which outranks anything broader.
-    const settings = [
-      ["credential.helper", ""],
-      ["core.hooksPath", "/dev/null"],
-      [`http.${url}.sslVerify`, "true"],
-      [`http.${url}.extraHeader`, ""],
-      [`http.${url}.extraHeader`, `Authorization: Basic ${basic}`],
-    ];
+    // The environment keeps the token off the command line.
     return {
       url,
       env: {
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_COUNT: String(settings.length),
-        ...Object.fromEntries(
-          settings.flatMap(([key, value], i) => [
-            [`GIT_CONFIG_KEY_${i}`, key!],
-            [`GIT_CONFIG_VALUE_${i}`, value!],
-          ]),
-        ),
+        GIT_ALLOW_PROTOCOL: "https",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: `http.${url}.extraHeader`,
+        GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
       },
     };
   }

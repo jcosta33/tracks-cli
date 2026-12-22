@@ -88,8 +88,13 @@ export function trackerAuthenticated(
 }
 
 // Committed policy as the host has it, which work in the local repository cannot move.
-export async function hostedPolicy(user: UserRepository, options: Options) {
-  const role = roles.find((r) => user.identities?.[r]) ?? "author";
+// Any listed account may read it, the one the command acts as first.
+export async function hostedPolicy(
+  user: UserRepository,
+  options: Options,
+  preferred: Role,
+) {
+  const role = [preferred, ...roles].find((r) => user.identities?.[r]) ?? preferred;
   const branch = user.policyBranch!;
   const github = new GitHub(user.repository, {
     signal: options.signal,
@@ -98,5 +103,6 @@ export async function hostedPolicy(user: UserRepository, options: Options) {
   return {
     content: await github.file("lanes.toml", branch),
     ref: `${user.repository}@${branch}`,
+    branch,
   };
 }

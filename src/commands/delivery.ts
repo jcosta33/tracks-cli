@@ -18,6 +18,7 @@ import {
   begin,
   complete,
   assertRemote,
+  ensureCommit,
   remoteGit,
 } from "./context";
 
@@ -57,17 +58,6 @@ async function remoteTip(
   if (!match || match[2] !== ref)
     return fail("Remote branch result is ambiguous");
   return match[1]!;
-}
-async function ensureCommit(ctx: Context, url: string, sha: string) {
-  if ((await ctx.git.run(["cat-file", "-e", `${sha}^{commit}`])).code !== 0)
-    await remoteGit(ctx, url, (from) => [
-      "fetch",
-      "--no-tags",
-      "--no-write-fetch-head",
-      "--",
-      from,
-      sha,
-    ]);
 }
 // The tree of head merged into base, or undefined when they conflict.
 async function mergedTree(

@@ -10,6 +10,8 @@ export type Context = {
   config: Config;
   host?: Host;
   policyDigest: string;
+  // The branch the policy comes from. No track may be on it.
+  policyBranch: string;
   // Reads the trusted policy again.
   policy: () => Promise<Policy>;
   options: Options;
@@ -129,7 +131,20 @@ export async function remoteGit(
   cwd?: string,
 ): Promise<string> {
   const access = await ctx.host?.gitAccess();
-  return ctx.git.exec(args(access?.url ?? url), cwd, access?.env);
+  return access
+    ? ctx.git.isolated(args(access.url), access.env)
+    : ctx.git.exec(args(url), cwd);
+}
+export async function ensureCommit(ctx: Context, url: string, sha: string) {
+  if ((await ctx.git.run(["cat-file", "-e", `${sha}^{commit}`])).code !== 0)
+    await remoteGit(ctx, url, (from) => [
+      "fetch",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--",
+      from,
+      sha,
+    ]);
 }
 export function assertSettled(lane: Lane): void {
   if (lane.pending)

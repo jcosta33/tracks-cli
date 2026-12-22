@@ -334,22 +334,22 @@ export function parseConfig(text: string, root: string): Config {
 export function configTemplate(base: string): string {
   return `version = 1\nbase = ${JSON.stringify(base)}\nprovider = "local"\n`;
 }
-export type Policy = { config: Config; policyDigest: string; policyRef: string };
+type PolicyText = { content: Buffer; ref: string; branch: string };
+export type Policy = { config: Config; policyDigest: string; policyRef: string; policyBranch: string };
 // Reads lanes.toml from the given source, or else from the local branch lanes.policyRef names.
 export async function loadConfig(
   git: Git,
-  source?: () => Promise<{ content: Buffer; ref: string }>,
+  source?: () => Promise<PolicyText>,
 ): Promise<Policy> {
-  const { content, ref } = source ? await source() : await localPolicy(git);
+  const { content, ref, branch } = source ? await source() : await localPolicy(git);
   return {
     config: parseConfig(content.toString("utf8"), git.root),
     policyDigest: createHash("sha256").update(content).digest("hex"),
     policyRef: ref,
+    policyBranch: branch,
   };
 }
-async function localPolicy(
-  git: Git,
-): Promise<{ content: Buffer; ref: string }> {
+async function localPolicy(git: Git): Promise<PolicyText> {
   const result = await git.run([
     "config",
     "--local",
@@ -373,7 +373,7 @@ async function localPolicy(
   const r = await git.run(["show", `${sha}:lanes.toml`]);
   if (r.code)
     throw new LanesError("INVALID_POLICY", "Cannot read committed lanes.toml");
-  return { content: r.out, ref };
+  return { content: r.out, ref, branch: ref.slice("refs/heads/".length) };
 }
 export async function actorFor(git: Git, override?: string): Promise<string> {
   const result =

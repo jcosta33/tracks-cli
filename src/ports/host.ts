@@ -36,8 +36,8 @@ export interface Host {
   readonly authenticated: boolean;
   // The host's part of the delivery scope digest stored in journals.
   readonly scope: readonly string[];
-  // How Git reaches the repository as this host's account. Undefined leaves Git to its own
-  // credentials and the configured remote.
+  // How Git reaches the repository as this host's account. The environment holds a secret, so it
+  // goes only to Git.isolated. Undefined leaves Git to its own credentials and remote.
   gitAccess(): Promise<{ url: string; env: Record<string, string> } | undefined>;
   // Refuses remote URLs that do not name the configured repository.
   assertRemote(git: RemoteGit, fetchUrl: string, pushUrl: string): Promise<void>;
