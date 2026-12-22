@@ -217,12 +217,13 @@ test("doctor reports local GitHub prerequisites and propagates cancellation", as
     );
     git("add", "lanes.toml");
     git("commit", "-m", "policy");
-    const adapters = {
+    const adapters = (git: typeof g) => ({
       host: (config: Parameters<typeof hostFor>[0]) =>
         hostFor(config, { cwd: dir }),
       trackerAuthenticated,
-    };
-    const result = await doctor(g, adapters);
+      policy: () => loadConfig(git),
+    });
+    const result = await doctor(g, adapters(g));
     expect(result.issues).toContain("Configured GitHub remote is missing");
     expect(result.issues).toContain(
       "GitHub token environment variable is missing",
@@ -231,7 +232,7 @@ test("doctor reports local GitHub prerequisites and propagates cancellation", as
     controller.abort();
     const cancelled = await discoverGit(dir);
     Object.defineProperty(cancelled, "signal", { value: controller.signal });
-    await expect(doctor(cancelled, adapters)).rejects.toMatchObject({
+    await expect(doctor(cancelled, adapters(cancelled))).rejects.toMatchObject({
       code: "CANCELLED",
     });
   } finally {

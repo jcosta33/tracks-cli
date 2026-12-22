@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { actorFor, loadConfig } from "../platform/config";
+import { actorFor } from "../platform/config";
 import type { HostedReview, MergeStrategy, Pull } from "../ports/host";
 import { LanesError } from "../runtime";
 import {
@@ -18,7 +18,8 @@ import {
   begin,
   complete,
   assertRemote,
-  activeDescendants,
+  ensureCommit,
+  remoteGit,
 } from "./context";
 
 const fail = (message: string): never => {
@@ -46,8 +47,10 @@ async function remoteTip(
   branch = lane.branch,
 ): Promise<string | null> {
   const ref = `refs/heads/${branch.replace(/^refs\/heads\//, "")}`;
-  const observed = await ctx.git.exec(
-    ["ls-remote", "--heads", "--", url, ref],
+  const observed = await remoteGit(
+    ctx,
+    url,
+    (from) => ["ls-remote", "--heads", "--", from, ref],
     lane.path,
   );
   if (!observed) return null;
@@ -55,17 +58,6 @@ async function remoteTip(
   if (!match || match[2] !== ref)
     return fail("Remote branch result is ambiguous");
   return match[1]!;
-}
-async function ensureCommit(ctx: Context, url: string, sha: string) {
-  if ((await ctx.git.run(["cat-file", "-e", `${sha}^{commit}`])).code !== 0)
-    await ctx.git.exec([
-      "fetch",
-      "--no-tags",
-      "--no-write-fetch-head",
-      "--",
-      url,
-      sha,
-    ]);
 }
 // The tree of head merged into base, or undefined when they conflict.
 async function mergedTree(
@@ -107,6 +99,7 @@ async function sourceTrees(
   }
   return { commits, trees };
 }
+// Returns the base commit the result landed on.
 export async function verifyHostedResult(
   ctx: Context,
   lane: Lane,
@@ -115,7 +108,7 @@ export async function verifyHostedResult(
   result: string,
   strategy: MergeStrategy,
   expectedPushDigest: string,
-): Promise<void> {
+): Promise<string> {
   const remote = await assertRemote(ctx, true);
   const url = await ctx.git.exec(["remote", "get-url", "--push", remote]);
   if (pushDigest(ctx, remote, url) !== expectedPushDigest)
@@ -149,18 +142,18 @@ export async function verifyHostedResult(
       (await mergedTree(ctx, landedOn, head)) !== resultTree
     )
       return reject();
-    return;
+    return landedOn;
   }
   const headTree = await ctx.git.exec(["rev-parse", `${head}^{tree}`]);
   if (resultTree !== headTree) return reject();
   if (strategy === "merge") {
     if (parents.length !== 2 || parents[0] !== base || parents[1] !== head)
       return reject();
-    return;
+    return base;
   }
   if (strategy === "squash") {
     if (parents.length !== 1 || parents[0] !== base) return reject();
-    return;
+    return base;
   }
   const source = await sourceTrees(ctx, base, head);
   const raw = await ctx.git.exec([
@@ -189,6 +182,7 @@ export async function verifyHostedResult(
     previous = commit;
   }
   if (previous !== result) return reject();
+  return base;
 }
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const marker = (signature: string) => `lanes-evidence/v1 ${signature}`;
@@ -385,6 +379,19 @@ async function reviewResults(
   }
   return { approvals, blocked };
 }
+async function assertCommitIdentity(ctx: Context, base: string, head: string) {
+  const { commit } = ctx.config;
+  if (!commit) return;
+  const emails = await ctx.git.exec([
+    "log",
+    "--no-mailmap",
+    "--format=%ae%n%ce",
+    `${base}..${head}`,
+  ]);
+  const other = emails.split("\n").find((x) => x && !eq(x, commit.email));
+  if (other)
+    fail(`Every commit must be made as ${commit.email}, but one is by ${other}`);
+}
 export async function publish(
   ctx: Context,
   id: string,
@@ -396,6 +403,7 @@ export async function publish(
   await assertOwner(ctx, lane);
   await assertCheckout(ctx, lane, true);
   const { head, target } = await assertCurrent(ctx, lane);
+  await assertCommitIdentity(ctx, target.sha, head);
   const remote = await assertRemote(ctx, true);
   if (ctx.host && ctx.config.requireCurrentBase) {
     if (
@@ -418,8 +426,10 @@ export async function publish(
     pushDigest: pushDigest(ctx, remote, pushUrl),
     priorTip,
   });
-  await ctx.git.exec(
-    ["push", "--", pushUrl, `${head}:refs/heads/${lane.branch}`],
+  await remoteGit(
+    ctx,
+    pushUrl,
+    (to) => ["push", "--", to, `${head}:refs/heads/${lane.branch}`],
     lane.path,
   );
   if ((await remoteTip(ctx, pushUrl, lane)) !== head)
@@ -677,7 +687,6 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
     block("Parent must be merged first");
   const { evidence: ev } = await evidence(ctx, lane);
   if (report) report.evidence = ev;
-  const descendants = activeDescendants(ctx, lane.id).length > 0;
   let p: Pull | undefined;
   if (ctx.host) {
     p = await inspect(() => currentPull(ctx, lane, ev.head, ev.base));
@@ -725,12 +734,8 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   }
   if (!ctx.host && ctx.config.strategy !== "ff-only")
     block("Local merge supports ff-only");
-  if (
-    ctx.host &&
-    (ctx.config.strategy === "ff-only" ||
-      (descendants && ctx.config.strategy !== "merge"))
-  )
-    block("Configured strategy cannot preserve active descendants");
+  if (ctx.host && ctx.config.strategy === "ff-only")
+    block("Hosted merge needs the merge, squash or rebase strategy");
   let hostedPushDigest: string | undefined;
   if (ctx.host) {
     if (ctx.config.strategy === "rebase")
@@ -744,7 +749,7 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
     : `refs/heads/${lane.target.ref}`;
   const preflight = async (): Promise<void> => {
     const fresh = await evidence(ctx, lane);
-    const policy = await loadConfig(ctx.git);
+    const policy = await ctx.policy();
     if (
       fresh.evidence.signature !== ev.signature ||
       policy.policyDigest !== ctx.policyDigest
@@ -838,6 +843,7 @@ export async function merge(ctx: Context, id: string) {
       : undefined,
   });
   let result: string;
+  let onto = ev.base;
   const gh = ctx.host;
   // Nothing has been changed until this passes, so a refusal needs no recovery.
   const recheck = async () => {
@@ -873,7 +879,7 @@ export async function merge(ctx: Context, id: string) {
       !eq(merged.baseRepository, ctx.config.repository!)
     )
       fail("Merge result could not be verified");
-    await verifyHostedResult(
+    onto = await verifyHostedResult(
       ctx,
       lane,
       ev.base,
@@ -896,7 +902,7 @@ export async function merge(ctx: Context, id: string) {
     if (result !== ev.head) fail("Local merge result could not be verified");
   }
   lane.phase = "merged";
-  lane.merged = { head: ev.head, result };
+  lane.merged = { head: ev.head, result, onto };
   complete(ctx, lane);
   return { head: ev.head, result };
 }
@@ -1026,6 +1032,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
   }
   if (pending.kind === "merge" && pending.before && pending.target) {
     let result: string;
+    let onto = pending.target.sha;
     if (gh && pending.publication?.number) {
       const p = await gh.pull(pending.publication.number);
       if (
@@ -1050,7 +1057,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       if (!pending.mergeStrategy || !pending.pushDigest)
         return fail("Merge journal lacks immutable result identity");
       result = p.mergeSha!;
-      await verifyHostedResult(
+      onto = await verifyHostedResult(
         ctx,
         lane,
         pending.target.sha,
@@ -1077,7 +1084,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       result = pending.before;
     } else return fail("Merge outcome is unknown");
     lane.phase = "merged";
-    lane.merged = { head: pending.before, result };
+    lane.merged = { head: pending.before, result, onto };
     complete(ctx, lane);
     return { recovered: "merged", result };
   }

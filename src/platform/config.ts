@@ -8,7 +8,7 @@ export type Config = {
   provider: "local" | "github";
   repository?: string;
   remote?: string;
-  branchPrefix: string;
+  naming: Naming;
   worktreeRoot: string;
   owners: string[];
   maxActive: number;
@@ -23,6 +23,10 @@ export type Config = {
   requireCurrentBase: boolean;
   strategy: "ff-only" | "merge" | "squash" | "rebase";
   cleanup: boolean;
+  // Which protection of the base counts. Reading classic protection needs administration access.
+  protectedBy: "any" | "rulesets";
+  // Who the commits of every track are made as.
+  commit?: { name: string; email: string };
   tracker?: TrackerConfig;
 };
 const keys = new Set([
@@ -32,6 +36,7 @@ const keys = new Set([
   "repository",
   "remote",
   "branchPrefix",
+  "naming",
   "worktreeRoot",
   "owners",
   "maxActive",
@@ -45,9 +50,11 @@ const keys = new Set([
   "requireCurrentBase",
   "strategy",
   "cleanup",
+  "protectedBy",
+  "commit",
   "tracker",
 ]);
-const repositoryName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const repositoryName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 function bad(message: string): never {
   throw new LanesError("INVALID_CONFIG", message);
@@ -65,7 +72,7 @@ function branch(s: string): boolean {
     !s.split("/").some((p) => !p || p.startsWith(".") || p.endsWith(".lock"))
   );
 }
-function table(
+export function table(
   value: unknown,
   name: string,
   allowed: readonly string[],
@@ -75,6 +82,62 @@ function table(
   for (const key of Object.keys(value))
     if (!allowed.includes(key)) bad(`Unknown configuration key: ${name}.${key}`);
   return value as Record<string, unknown>;
+}
+function parseCommit(raw: unknown): { name: string; email: string } {
+  const data = table(raw, "commit", ["name", "email"]);
+  for (const key of ["name", "email"] as const)
+    if (
+      typeof data[key] !== "string" ||
+      !/^[^\s<>\x00-\x1f\x7f][^<>\x00-\x1f\x7f]*$/.test(data[key])
+    )
+      bad(`Invalid commit ${key}`);
+  return data as { name: string; email: string };
+}
+export type Naming = {
+  // Templates over {id}, {type} and {issue}.
+  branch: string;
+  directory: string;
+  // Allowed types; empty allows any.
+  types: string[];
+  required: ("type" | "issue" | "model")[];
+};
+function parseNaming(raw: unknown, prefix?: string): Naming {
+  const data = table(raw, "naming", ["branch", "directory", "types", "required"]);
+  const template = (key: "branch" | "directory", def: string) => {
+    const v = data[key] ?? def;
+    if (
+      typeof v !== "string" ||
+      v.split("{id}").length !== 2 ||
+      // A brace that is left over is a misspelled placeholder.
+      /[{}]/.test(v.replace(/\{(id|type|issue)\}/g, "")) ||
+      !branch(v.replace(/\{(id|type|issue)\}/g, "x")) ||
+      (key === "directory" && v.includes("/"))
+    )
+      return bad(`Invalid naming ${key}`);
+    return v;
+  };
+  if (prefix !== undefined && data.branch !== undefined)
+    bad("Use either branchPrefix or naming branch");
+  const words = (key: "types" | "required") => {
+    const v = data[key] ?? [];
+    if (
+      !Array.isArray(v) ||
+      v.some((x) => typeof x !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(x)) ||
+      new Set(v).size !== v.length
+    )
+      return bad(`Invalid naming ${key}`);
+    return v as string[];
+  };
+  const names = {
+    branch: template("branch", `${prefix ?? "lanes/"}{id}`),
+    directory: template("directory", "{id}"),
+  };
+  const required = new Set(words("required"));
+  if ([...required].some((key) => !["type", "issue", "model"].includes(key)))
+    bad("Invalid naming required");
+  if (Object.values(names).some((name) => name.includes("{type}")))
+    required.add("type");
+  return { ...names, types: words("types"), required: [...required] as Naming["required"] };
 }
 function parseTracker(raw: unknown, repository?: string): TrackerConfig {
   const data = table(raw, "tracker", [
@@ -186,8 +249,12 @@ export function parseConfig(text: string, root: string): Config {
   const provider = string("provider", "local");
   if (provider !== "local" && provider !== "github")
     return bad("Invalid provider");
-  const prefix = string("branchPrefix", "lanes/");
-  if (!prefix.endsWith("/") || !branch(prefix + "test"))
+  const prefix =
+    data.branchPrefix === undefined ? undefined : string("branchPrefix");
+  if (
+    prefix !== undefined &&
+    (!prefix.endsWith("/") || /[{}]/.test(prefix) || !branch(prefix + "test"))
+  )
     bad("Invalid branchPrefix");
   const repository =
     data.repository === undefined ? undefined : string("repository");
@@ -223,11 +290,14 @@ export function parseConfig(text: string, root: string): Config {
   // Without a fixed base, a rebased result cannot be matched to the reviewed commits.
   if (!requireCurrentBase && !["merge", "squash"].includes(strategy))
     bad("requireCurrentBase can be off only with the merge or squash strategy");
+  const protectedBy = string("protectedBy", "any");
+  if (protectedBy !== "any" && protectedBy !== "rulesets")
+    return bad("Invalid protectedBy");
   const reviewers = list("reviewers");
   if (
     reviewers.some((x) =>
       provider === "github"
-        ? !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(x)
+        ? !githubLogin.test(x.replace(/\[bot\]$/, ""))
         : x !== x.toLowerCase(),
     )
   )
@@ -237,7 +307,7 @@ export function parseConfig(text: string, root: string): Config {
     provider,
     repository,
     remote,
-    branchPrefix: prefix,
+    naming: parseNaming(data.naming ?? {}, prefix),
     worktreeRoot: resolve(
       root,
       string("worktreeRoot", `../${basename(root)}-lanes`),
@@ -254,6 +324,8 @@ export function parseConfig(text: string, root: string): Config {
     requireCurrentBase,
     strategy: strategy as Config["strategy"],
     cleanup: bool("cleanup", true),
+    protectedBy,
+    ...(data.commit === undefined ? {} : { commit: parseCommit(data.commit) }),
     ...(data.tracker === undefined
       ? {}
       : { tracker: parseTracker(data.tracker, repository) }),
@@ -262,9 +334,22 @@ export function parseConfig(text: string, root: string): Config {
 export function configTemplate(base: string): string {
   return `version = 1\nbase = ${JSON.stringify(base)}\nprovider = "local"\n`;
 }
+type PolicyText = { content: Buffer; ref: string; branch: string };
+export type Policy = { config: Config; policyDigest: string; policyRef: string; policyBranch: string };
+// Reads lanes.toml from the given source, or else from the local branch lanes.policyRef names.
 export async function loadConfig(
   git: Git,
-): Promise<{ config: Config; policyDigest: string; policyRef: string }> {
+  source?: () => Promise<PolicyText>,
+): Promise<Policy> {
+  const { content, ref, branch } = source ? await source() : await localPolicy(git);
+  return {
+    config: parseConfig(content.toString("utf8"), git.root),
+    policyDigest: createHash("sha256").update(content).digest("hex"),
+    policyRef: ref,
+    policyBranch: branch,
+  };
+}
+async function localPolicy(git: Git): Promise<PolicyText> {
   const result = await git.run([
     "config",
     "--local",
@@ -288,11 +373,7 @@ export async function loadConfig(
   const r = await git.run(["show", `${sha}:lanes.toml`]);
   if (r.code)
     throw new LanesError("INVALID_POLICY", "Cannot read committed lanes.toml");
-  return {
-    config: parseConfig(r.out.toString("utf8"), git.root),
-    policyDigest: createHash("sha256").update(r.out).digest("hex"),
-    policyRef: ref,
-  };
+  return { content: r.out, ref, branch: ref.slice("refs/heads/".length) };
 }
 export async function actorFor(git: Git, override?: string): Promise<string> {
   const result =

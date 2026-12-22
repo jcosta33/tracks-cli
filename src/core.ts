@@ -1,10 +1,20 @@
 import { discoverGit } from "./platform/git";
-import { loadConfig } from "./platform/config";
+import { loadConfig, type Policy } from "./platform/config";
+import {
+  assertNotListedElsewhere,
+  userRepository,
+  type Role,
+} from "./platform/user";
 import { initialize, doctor } from "./commands/bootstrap";
 import { Store, type State } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
-import { hostFor, trackerFor, trackerAuthenticated } from "./adapters";
-import { status, open, claim, sync, cleanup, recoverLocal } from "./commands/lifecycle";
+import {
+  hostFor,
+  hostedPolicy,
+  trackerFor,
+  trackerAuthenticated,
+} from "./adapters";
+import { status, open, claim, sync, cleanup, recoverLocal, type TrackOptions } from "./commands/lifecycle";
 import {
   publish,
   ready,
@@ -22,10 +32,10 @@ export type Command =
   | { kind: "init"; base?: string; skipSkill?: boolean }
   | { kind: "doctor" | "status" }
   | { kind: "recover"; id?: string }
-  | { kind: "open"; id: string; parent?: string }
+  | ({ kind: "open"; id: string } & TrackOptions)
+  | ({ kind: "claim"; id: string; path?: string } & TrackOptions)
   | {
       kind:
-        | "claim"
         | "sync"
         | "ready"
         | "readiness"
@@ -72,15 +82,36 @@ async function runCommand(command: Command, options: Options) {
       skipSkill: command.skipSkill,
       dryRun: options.dryRun,
     });
+  git.withoutTokens = !!userRepository(git.root)?.identities;
+  const policy = async (role: Role = "author"): Promise<Policy> => {
+    const user = userRepository(git.root);
+    const loaded = await loadConfig(
+      git,
+      user?.policyBranch ? () => hostedPolicy(user, options, role) : undefined,
+    );
+    const { repository, tracker } = loaded.config;
+    // Another project may track its issues in a listed repository.
+    if (!user && repository) assertNotListedElsewhere(repository, git.root);
+    for (const name of user ? [repository, tracker?.repository] : [])
+      if (name && name.toLowerCase() !== user!.repository.toLowerCase())
+        throw new LanesError(
+          "INVALID_USER_CONFIG",
+          `Policy names ${name}, but this checkout is configured for ${user!.repository}`,
+        );
+    return loaded;
+  };
   if (command.kind === "doctor")
     return doctor(git, {
-      host: (config) => hostFor(config, options),
-      trackerAuthenticated,
+      host: (config) => hostFor(config, options, userRepository(git.root)),
+      trackerAuthenticated: (config) =>
+        trackerAuthenticated(config, userRepository(git.root)),
+      policy: () => policy(),
     });
   // Issue claims live on the tracker, so a pending track operation never blocks them.
   if (command.kind === "issue") {
-    const { config } = await loadConfig(git);
-    return issue(command, config, options, trackerFor(config, options));
+    const { config } = await policy("operator");
+    const tracker = trackerFor(config, options, userRepository(git.root));
+    return issue(command, config, options, tracker);
   }
   const store = new Store(git.commonDir, options.signal);
   const readOnly =
@@ -96,13 +127,25 @@ async function runCommand(command: Command, options: Options) {
         ? command.id
         : undefined;
   const execute = async () => {
-    const { config, policyDigest } = await loadConfig(git);
     const state = store.read();
+    const pending = id === undefined ? undefined : state.lanes[id]?.pending;
+    const reviewing =
+      command.kind === "review" ||
+      (command.kind === "recover" && pending?.kind === "review");
+    const role = reviewing ? "reviewer" : "author";
+    const { config, policyDigest, policyBranch } = await policy(role);
     const ctx: Context = {
       git,
       config,
-      host: hostFor(config, options),
+      host: hostFor(
+        config,
+        options,
+        userRepository(git.root),
+        role,
+      ),
       policyDigest,
+      policyBranch,
+      policy: () => policy(role),
       options,
       state,
       save(lane, check) {
@@ -129,9 +172,9 @@ async function runCommand(command: Command, options: Options) {
       case "status":
         return status(ctx);
       case "open":
-        return open(ctx, command.id, command.parent);
+        return open(ctx, command.id, command);
       case "claim":
-        return claim(ctx, command.id);
+        return claim(ctx, command.id, command);
       case "sync":
         return sync(ctx, command.id);
       case "cleanup":
@@ -154,7 +197,7 @@ async function runCommand(command: Command, options: Options) {
       case "merge":
         return merge(ctx, command.id);
       case "recover": {
-        const pending = id === undefined ? undefined : laneFor(ctx, id).pending;
+        if (id !== undefined) laneFor(ctx, id);
         if (!pending) return { pending: null, status: await status(ctx) };
         return ["open", "sync", "cleanup"].includes(pending.kind)
           ? recoverLocal(ctx, pending)
@@ -164,10 +207,11 @@ async function runCommand(command: Command, options: Options) {
     throw new LanesError("USAGE", "Unknown command");
   };
   if (readOnly || id === undefined) return execute();
-  // One command at a time per track. Opening on a parent also keeps the parent from being
+  // One command at a time per track. Starting on a parent also keeps the parent from being
   // merged or cleaned up meanwhile.
   const names = [id];
-  if (command.kind === "open" && command.parent) names.push(command.parent);
+  if ((command.kind === "open" || command.kind === "claim") && command.parent)
+    names.push(command.parent);
   return store.holding(names, execute);
 }
 function onlyPending(state: State): string | undefined {

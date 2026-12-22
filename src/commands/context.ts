@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { Git } from "../platform/git";
-import { Config, actorFor } from "../platform/config";
+import { Config, actorFor, type Policy } from "../platform/config";
 import { Lane, Pending, State, Target } from "../platform/state";
 import { LanesError, Options } from "../runtime";
 import type { Host } from "../ports/host";
@@ -10,6 +10,10 @@ export type Context = {
   config: Config;
   host?: Host;
   policyDigest: string;
+  // The branch the policy comes from. No track may be on it.
+  policyBranch: string;
+  // Reads the trusted policy again.
+  policy: () => Promise<Policy>;
   options: Options;
   state: State;
   // Writes the named track over the newest state. The check sees that state first, for rules
@@ -17,7 +21,7 @@ export type Context = {
   save: (id: string, check?: (newest: State) => void) => void;
   // Runs alone among commands using the same shared resource.
   exclusive: <T>(
-    resource: "base" | "fetch",
+    resource: "base" | "fetch" | "config",
     fn: () => Promise<T>,
   ) => Promise<T>;
 };
@@ -37,12 +41,8 @@ export async function assertCheckout(
   lane: Lane,
   requireClean = false,
 ): Promise<string> {
-  if (
-    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(lane.id) ||
-    lane.branch !== ctx.config.branchPrefix + lane.id ||
-    resolve(lane.path) !== resolve(ctx.config.worktreeRoot, lane.id)
-  )
-    fail("Managed checkout identity does not match configuration");
+  if (resolve(lane.path) === resolve(ctx.git.root))
+    fail("The primary checkout cannot be a track");
   if (!existsSync(lane.path) || realpathSync(lane.path) !== resolve(lane.path))
     fail("Managed checkout path is missing or not canonical");
   const entries = await ctx.git.worktrees();
@@ -97,8 +97,8 @@ export async function currentTarget(ctx: Context, lane: Lane): Promise<Target> {
   const sha = await ctx.git.resolve(revision);
   if (lane.parent) {
     const p = laneFor(ctx, lane.parent);
-    if (!p.merged || !(await ctx.git.isAncestor(p.merged.head, sha)))
-      fail("Completed parent head is not integrated into base");
+    if (!p.merged || !(await ctx.git.isAncestor(p.merged.result, sha)))
+      fail("Completed parent is not integrated into base");
   }
   return { ref, sha };
 }
@@ -122,6 +122,29 @@ export async function assertCurrent(
   )
     fail("Track target is stale or not integrated; sync first");
   return { head, target: lane.target, tip: target.sha };
+}
+// Runs Git against the host's repository as the account this command acts as.
+export async function remoteGit(
+  ctx: Context,
+  url: string,
+  args: (url: string) => string[],
+  cwd?: string,
+): Promise<string> {
+  const access = await ctx.host?.gitAccess();
+  return access
+    ? ctx.git.isolated(args(access.url), access.env)
+    : ctx.git.exec(args(url), cwd);
+}
+export async function ensureCommit(ctx: Context, url: string, sha: string) {
+  if ((await ctx.git.run(["cat-file", "-e", `${sha}^{commit}`])).code !== 0)
+    await remoteGit(ctx, url, (from) => [
+      "fetch",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--",
+      from,
+      sha,
+    ]);
 }
 export function assertSettled(lane: Lane): void {
   if (lane.pending)

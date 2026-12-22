@@ -1,12 +1,23 @@
 import { spawn } from "node:child_process";
-import { realpath } from "node:fs/promises";
-import { resolve as pathResolve } from "node:path";
+import { existsSync } from "node:fs";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve as pathResolve } from "node:path";
 import { checkCancelled, LanesError } from "../runtime";
 
 async function command(
   args: readonly string[],
   cwd: string,
   signal?: AbortSignal,
+  extra?: Record<string, string>,
+  withoutTokens = false,
 ): Promise<{ code: number; out: Buffer; err: string }> {
   checkCancelled(signal);
   return new Promise((resolve, reject) => {
@@ -25,6 +36,11 @@ async function command(
         )
       )
         delete env[key as keyof typeof env];
+    if (withoutTokens)
+      for (const key of Object.keys(env))
+        if (/^(GH|GITHUB)_(ENTERPRISE_)?TOKEN$/.test(key))
+          delete env[key as keyof typeof env];
+    Object.assign(env, extra);
     const child = spawn("git", [...args], {
       cwd,
       env,
@@ -54,16 +70,22 @@ async function command(
   });
 }
 export class Git {
+  // Set when Tracks signs in by itself, so hooks and filters never see hosting tokens.
+  withoutTokens = false;
   constructor(
     readonly root: string,
     readonly commonDir: string,
     readonly signal?: AbortSignal,
   ) {}
-  run(args: readonly string[], cwd = this.root) {
-    return command(args, cwd, this.signal);
+  run(args: readonly string[], cwd = this.root, env?: Record<string, string>) {
+    return command(args, cwd, this.signal, env, this.withoutTokens);
   }
-  async exec(args: readonly string[], cwd = this.root): Promise<string> {
-    const r = await this.run(args, cwd);
+  async exec(
+    args: readonly string[],
+    cwd = this.root,
+    env?: Record<string, string>,
+  ): Promise<string> {
+    const r = await this.run(args, cwd, env);
     if (r.code !== 0)
       throw new LanesError(
         "GIT_FAILED",
@@ -71,6 +93,42 @@ export class Git {
         { exitCode: r.code },
       );
     return r.out.toString("utf8").trim();
+  }
+  // Runs one network command that carries a secret. The repository's configuration is writable by
+  // the work in it and could send the secret elsewhere through a proxy, a rewritten address or a
+  // hook, so the command sees an empty repository that shares only the objects.
+  async isolated(
+    args: readonly string[],
+    env: Record<string, string>,
+  ): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "tracks-git-"));
+    try {
+      for (const part of ["refs", "objects"]) await mkdir(join(dir, part));
+      await writeFile(join(dir, "HEAD"), "ref: refs/heads/none\n");
+      // Maintenance here would treat every object as unused, and asking an alternate store for its
+      // refs would load that store's settings.
+      await writeFile(
+        join(dir, "config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = true\n\talternateRefsCommand = true\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
+      );
+      // Git needs to know what is already here, or it transfers and checks the whole history.
+      const known = await this.exec([
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        "refs/heads",
+        "refs/remotes",
+      ]);
+      await writeFile(join(dir, "packed-refs"), known ? `${known}\n` : "");
+      const shallow = join(this.commonDir, "shallow");
+      if (existsSync(shallow)) await copyFile(shallow, join(dir, "shallow"));
+      return await this.exec(args, dir, {
+        ...env,
+        GIT_DIR: dir,
+        GIT_OBJECT_DIRECTORY: join(this.commonDir, "objects"),
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
   async resolve(ref: string, cwd = this.root): Promise<string> {
     const sha = await this.exec(

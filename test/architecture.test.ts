@@ -30,7 +30,7 @@ const externals: [RegExp, RegExp[]][] = [
   [runtime, []],
   [ports, []],
   [skill, []],
-  [platform, [node, /^node:child_process$/, /^bun:sqlite$/]],
+  [platform, [node, /^node:(child_process|os)$/, /^bun:sqlite$/]],
   [/^src\//, [node]],
 ];
 

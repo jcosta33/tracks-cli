@@ -8,10 +8,11 @@ Commands: init, doctor, issue, status, open, claim, sync, publish, ready, review
   init [--base BRANCH] [--skip-skill]
   issue show|claim NUMBER
   issue release NUMBER --claim TOKEN
-  open ID [--parent ID]
+  open ID [--parent ID] [--type TYPE] [--issue ISSUE] [--model MODEL]
+  claim ID [--path PATH] [the options of open]
   publish ID [--title TITLE] [--body BODY]
   review ID [--verdict approve|request-changes --signature SHA [--body BODY] [--summary JSON]]
-  claim|sync|ready|checks|readiness|merge|cleanup ID
+  sync|ready|checks|readiness|merge|cleanup ID
   recover [ID]
 Global: --repo PATH  --actor ACTOR  --dry-run  --json  --non-interactive  --help  --version
 `;
@@ -31,6 +32,10 @@ function parse(args: string[]): {
     "actor",
     "base",
     "parent",
+    "type",
+    "issue",
+    "model",
+    "path",
     "title",
     "body",
     "verdict",
@@ -81,8 +86,8 @@ function parse(args: string[]): {
     issue: ["claim"],
     status: [],
     recover: [],
-    open: ["parent"],
-    claim: [],
+    open: ["parent", "type", "issue", "model"],
+    claim: ["parent", "type", "issue", "model", "path"],
     sync: [],
     ready: [],
     publish: ["title", "body"],
@@ -155,7 +160,16 @@ function parse(args: string[]): {
       command = { kind, ...(positional[1] ? { id: positional[1] } : {}) };
       break;
     case "open":
-      command = { kind, id, parent: str("parent") };
+    case "claim":
+      command = {
+        kind,
+        id,
+        parent: str("parent"),
+        type: str("type"),
+        issue: str("issue"),
+        model: str("model"),
+        ...(kind === "claim" ? { path: str("path") } : {}),
+      };
       break;
     case "publish":
       command = { kind, id, title: str("title"), body: str("body") };
@@ -179,7 +193,6 @@ function parse(args: string[]): {
       };
       break;
     }
-    case "claim":
     case "sync":
     case "ready":
     case "readiness":

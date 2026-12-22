@@ -177,6 +177,33 @@ strategy = "ff-only"
 cleanup = true
 ```
 
+### Names
+
+Tracks names a branch `lanes/ID` and its folder `ID`. `branchPrefix` changes the prefix. For more
+control use a `[naming]` table instead:
+
+```toml
+[naming]
+branch = "{type}/{issue}/{id}"     # fix/12/beat, or fix/beat without an issue
+directory = "{type}-{issue}-{id}"  # below worktreeRoot
+types = ["feat", "fix", "docs"]    # empty allows any
+required = ["model"]               # any of type, issue and model
+```
+
+Give the values when a track starts: `tracks open beat --type fix --issue 12 --model glm-5.3`.
+Tracks records them with the branch and folder, so changing the policy later does not disturb open
+tracks. `--issue` only links the track to an issue. Claim the issue with `tracks issue claim`.
+
+To take over a checkout that was made another way, run `tracks claim ID --path PATH`. It keeps the
+branch and folder it has. The checkout must be clean and must not be the primary one.
+
+### Stacks
+
+`tracks open ID --parent OTHER` starts a track on top of another. When the parent has merged, run
+`tracks sync` on the child, then publish and review it again. This also works when the parent was
+squashed or rebased: Tracks records the landed commits as already merged, so the parent's changes
+neither conflict nor show up again in the child's review.
+
 ### GitHub
 
 - **Configure the remote.** Set `provider = "github"`, `repository = "owner/repo"`,
@@ -232,9 +259,68 @@ cleanup = true
   commit merged into the commit it landed on, which needs Git 2.38. Required checks may then have
   run against an older base, so choose this only when the project accepts that. Classic protection
   no longer needs strict up-to-date checks.
+- **Read protection without administration access.** `protectedBy = "rulesets"` skips classic
+  protection, so an account that may not read it can still merge. Only rulesets then count.
 - **Simulate hosting in tests.** Set `LANES_GITHUB_API_URL` to an explicit loopback
   HTTP service and use `LANES_GITHUB_TEST_TOKEN`. Tracks keeps real GitHub tokens
   away from loopback.
+
+### Accounts and trusted policy
+
+By default every GitHub request uses the token in the environment, and policy comes from a local
+branch. To act as separate accounts, or to keep policy out of reach of the work in the repository,
+describe the repository in `~/.config/tracks/config.toml` (or the file `LANES_USER_CONFIG` names):
+
+```toml
+version = 1
+
+[[repositories]]
+path = "/home/jo/project"        # the primary checkout
+repository = "owner/repo"
+policyBranch = "main"            # read lanes.toml from this branch on GitHub
+
+[repositories.identities.author]      # publishes, marks ready and merges
+login = "my-writer[bot]"
+appId = "123"
+installationId = "456"
+privateKeyFile = "/home/jo/keys/writer.pem"
+
+[repositories.identities.reviewer]    # submits reviews
+login = "my-reviewer[bot]"
+appId = "124"
+installationId = "457"
+privateKeyFile = "/home/jo/keys/reviewer.pem"
+
+[repositories.identities.operator]    # claims and releases issues
+login = "jo"
+command = ["gh", "auth", "token", "--user", "jo"]
+```
+
+- An identity is a GitHub App or a command that prints a token. Tracks checks that it signs in as
+  `login`. App tokens are limited to this repository and to what the role needs.
+- Once any identity is listed, a role without one is refused. Tracks never falls back to the
+  environment or to another role for work. Any listed account may read the policy. A second
+  checkout of a listed repository is refused until it is listed too.
+- Git pushes and fetches use the same account over HTTPS. They run apart from the repository's own
+  Git settings and hooks, because work in the repository can change those and could take the token.
+  Uploads that rely on a hook, such as Git LFS, are therefore not made.
+- Other Git commands run without `GH_TOKEN` and `GITHUB_TOKEN` when identities are configured.
+  Without them, hooks and filters in the repository can read those variables, as with plain Git.
+- An App on a private repository also needs to read contents, checks and commit statuses.
+- With `policyBranch` every command except `init` needs the network, and `lanes.policyRef` is not
+  used.
+- The file must not be writable by other accounts, and private keys must not be readable by them.
+  Agents that run under your own account can still read both. The separation prevents mistakes, not
+  a hostile program.
+
+Policy can also fix who commits are made as. Tracks sets this in each track's checkout, turns
+signing off there, and refuses to publish a commit made as anyone else:
+
+```toml
+[commit]
+name = "my-writer[bot]"
+email = "1234+my-writer[bot]@users.noreply.github.com"
+```
 
 ### Issues
 
@@ -269,9 +355,8 @@ tokens. An App account must always be listed, such as `my-app[bot]`. See
 ### Ownership and recovery
 
 - Git identity or `--actor` identifies the operator. Local identities are
-  cooperative labels. Keep credentials in the environment.
-- `claim` can adopt a clean checkout at the configured path and branch when its
-  base is integrated. The first safe claim reserves ownership.
+  cooperative labels. Keep credentials out of the repository.
+- `claim` can adopt a clean checkout when its base is integrated. The first safe claim reserves ownership.
 - Tracks stores mutable state under the Git common directory. Use `tracks recover ID`
   to reconcile a pending operation and inspect its result before continuing. The ID can be left
   out when only one track has one.
