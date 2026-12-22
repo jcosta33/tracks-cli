@@ -1,10 +1,11 @@
 import packageInfo from "../package.json";
 import { run, type Command } from "./core";
 import { LanesError } from "./runtime";
+import { show } from "./tui";
 const help = `tracks — manage changes in isolated Git worktrees
 
 Usage: tracks [global options] <command> [arguments] [options]
-Commands: init, doctor, issue, status, stats, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, retire, recover, cleanup, prune
+Commands: init, doctor, issue, status, stats, tui, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, retire, recover, cleanup, prune
   init [--base BRANCH] [--skip-skill]
   issue show|claim NUMBER
   issue release NUMBER --claim TOKEN
@@ -13,6 +14,7 @@ Commands: init, doctor, issue, status, stats, open, claim, sync, verify, publish
   issue edit NUMBER --edits JSON|@FILE
   issue close NUMBER [--by NUMBER] [--reason TEXT]
   stats [--days N]
+  tui   (a live screen for people; needs a terminal and changes nothing)
   open ID [--parent ID] [--type TYPE] [--issue ISSUE] [--model MODEL]
   claim ID [--path PATH] [the options of open]
   verify ID [--check NAME]
@@ -45,7 +47,7 @@ const issueOptions: Record<
   close: ["by", "reason"],
 };
 function parse(args: string[]): {
-  command?: Command;
+  command?: Command | { kind: "tui" };
   cwd: string;
   actor?: string;
   dryRun: boolean;
@@ -135,6 +137,7 @@ function parse(args: string[]): {
     issue: [...new Set(Object.values(issueOptions).flat())],
     status: [],
     stats: ["days"],
+    tui: [],
     recover: [],
     open: ["parent", "type", "issue", "model"],
     claim: ["parent", "type", "issue", "model", "path"],
@@ -235,7 +238,7 @@ function parse(args: string[]): {
     };
   }
   const needsId =
-    !["init", "doctor", "status", "stats", "recover", "prune"].includes(kind) &&
+    !["init", "doctor", "status", "stats", "tui", "recover", "prune"].includes(kind) &&
     !flags.has("all");
   if (
     kind === "recover" || kind === "prune"
@@ -247,7 +250,7 @@ function parse(args: string[]): {
       needsId ? "Exactly one track ID is required" : "Unexpected arguments",
     );
   const id = positional[1]!;
-  let command: Command;
+  let command: Command | { kind: "tui" };
   switch (kind) {
     case "init":
       command = { kind, base: str("base"), skipSkill: flags.has("skip-skill") };
@@ -259,6 +262,11 @@ function parse(args: string[]): {
       command = { kind, ...(days === undefined ? {} : { days: Number(days) }) };
       break;
     }
+    case "tui":
+      for (const k of ["json", "non-interactive"])
+        if (flags.has(k)) throw new LanesError("USAGE", `tui is for a person; --${k} has status`);
+      command = { kind };
+      break;
     case "doctor":
     case "status":
       command = { kind };
@@ -393,6 +401,8 @@ try {
         ? JSON.stringify({ ok: true, result: { version: packageInfo.version } })
         : packageInfo.version,
     );
+  else if (p.command!.kind === "tui")
+    await show({ cwd: p.cwd, actor: p.actor, signal: controller.signal });
   else {
     const result = await run(p.command!, {
       cwd: p.cwd,
