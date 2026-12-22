@@ -3,7 +3,13 @@ import { roles, type Role, type UserRepository } from "../platform/user";
 import type { Host } from "../ports/host";
 import type { Tracker } from "../ports/tracker";
 import { LanesError, type Options } from "../runtime";
-import { GitHub, assertGitHubRemote, githubScope } from "./github/host";
+import {
+  GitHub,
+  assertGitHubRemote,
+  closingPhrases,
+  githubScope,
+  issueLine,
+} from "./github/host";
 import { GitHubIssues } from "./github/issues";
 
 // The account to act as. Without identities in the user configuration, the environment's token
@@ -49,6 +55,13 @@ export function hostFor(
     pull: async (n) => github().pull(n),
     findPull: async (branch) => github().findPull(branch),
     publish: async (input) => github().publish(input),
+    pullText: async (n) => github().pullText(n),
+    closingPhrases,
+    issueLine,
+    labels: async () => github().labels(),
+    createLabel: async (label) => github().createLabel(label),
+    openMilestones: async () => github().openMilestones(),
+    classify: async (n, change) => github().classify(n, change),
     markReady: async (n, head) => github().markReady(n, head),
     authenticatedActor: async () => github().authenticatedActor(),
     unresolvedThreads: async (n) => github().unresolvedThreads(n),

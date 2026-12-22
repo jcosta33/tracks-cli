@@ -14,6 +14,13 @@ export type Pull = {
   draft: boolean;
   nodeId?: string;
 };
+export type Label = { name: string; description?: string };
+export type PullText = {
+  title: string;
+  body: string;
+  labels: Label[];
+  milestone?: string;
+};
 export type HostedReview = {
   reviewer: string;
   association: string;
@@ -51,6 +58,19 @@ export interface Host {
     body?: string;
     number?: number;
   }): Promise<Pull>;
+  pullText(n: number): Promise<PullText>;
+  // The phrases that make the service close something once the text lands.
+  closingPhrases(text: string): string[];
+  // One line that names an issue, and closes it when asked to.
+  issueLine(id: string, closes: boolean, repository?: string): string;
+  labels(): Promise<Label[]>;
+  createLabel(label: { name: string; description: string }): Promise<void>;
+  openMilestones(): Promise<string[]>;
+  // Changes only what is named, and leaves other labels alone.
+  classify(
+    n: number,
+    change: { add: string[]; remove: string[]; milestone?: string },
+  ): Promise<void>;
   markReady(n: number, head: string): Promise<{ pull: Pull; changed: boolean }>;
   authenticatedActor(): Promise<string>;
   unresolvedThreads(n: number): Promise<number>;

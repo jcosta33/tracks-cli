@@ -21,6 +21,14 @@ import {
   ensureCommit,
   remoteGit,
 } from "./context";
+import { runChecks, verification } from "./checks";
+import { trackDetails } from "./naming";
+import {
+  applyLabels,
+  assertPullText,
+  planPublication,
+  type PublishOptions,
+} from "./publication";
 
 const fail = (message: string): never => {
   throw new LanesError("DELIVERY_BLOCKED", message);
@@ -395,8 +403,7 @@ async function assertCommitIdentity(ctx: Context, base: string, head: string) {
 export async function publish(
   ctx: Context,
   id: string,
-  title?: string,
-  body?: string,
+  given: PublishOptions = {},
 ) {
   const lane = laneFor(ctx, id);
   if (lane.phase !== "active") fail("Track is not active");
@@ -414,8 +421,24 @@ export async function publish(
   }
   const pushUrl = await ctx.git.exec(["remote", "get-url", "--push", remote]);
   const priorTip = await remoteTip(ctx, pushUrl, lane);
+  const revision = { base: target.sha, head };
+  if (given.model !== undefined) {
+    const { model } = trackDetails(ctx.config, { ...lane, model: given.model });
+    if (lane.model && lane.model !== model)
+      fail(`Track is already recorded as written by ${lane.model}`);
+    lane.model = model;
+  }
+  const plan = await planPublication(ctx, lane, revision, given);
+  const beforePush = ctx.config.checks.filter((check) => check.publish);
   if (ctx.options.dryRun)
-    return { dryRun: true, head, base: target.sha, remote };
+    return {
+      dryRun: true,
+      ...revision,
+      remote,
+      ...(ctx.config.pullRequest ? { plan } : {}),
+      ...(beforePush.length ? { checks: beforePush.map((c) => c.name) } : {}),
+    };
+  await runChecks(ctx, lane, beforePush, revision, plan);
   begin(ctx, {
     kind: "publish",
     laneId: id,
@@ -440,8 +463,8 @@ export async function publish(
       branch: lane.branch,
       base: target.ref.replace(/^refs\/heads\//, ""),
       head,
-      title,
-      body,
+      title: plan.title,
+      body: plan.body,
       number: lane.publication?.number,
     });
     checkPull(ctx, lane, p, head, target.sha);
@@ -449,7 +472,8 @@ export async function publish(
   }
   lane.publication = publication;
   complete(ctx, lane);
-  return { publication };
+  if (publication.number) await applyLabels(ctx, publication.number, plan);
+  return { publication, ...(plan.notes.length ? { notes: plan.notes } : {}) };
 }
 export async function ready(ctx: Context, id: string) {
   const lane = laneFor(ctx, id);
@@ -523,7 +547,10 @@ export async function review(
     throw new LanesError("USAGE", "Review summary requires a verdict");
   const summary =
     input.summary === undefined ? undefined : parseSummary(input.summary);
-  if (!input.verdict) return prepared;
+  if (!input.verdict) {
+    const verified = await verification(ctx, lane, prepared.evidence);
+    return { ...prepared, ...(verified.length ? { verified } : {}) };
+  }
   if (input.signature !== prepared.evidence.signature)
     fail("Review signature is missing or stale");
   const actor = await actorFor(ctx.git, ctx.options.actor);
@@ -640,6 +667,7 @@ type Assessment = {
   reviews?: Awaited<ReturnType<typeof reviewResults>>;
   unresolvedThreads?: number;
   checks?: Awaited<ReturnType<typeof checkResults>>["results"];
+  verified?: Awaited<ReturnType<typeof verification>>;
 };
 
 export async function readiness(ctx: Context, id: string) {
@@ -691,6 +719,12 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   if (ctx.host) {
     p = await inspect(() => currentPull(ctx, lane, ev.head, ev.base));
     if (p?.draft) block("Pull request is still a draft");
+    if (p && ctx.config.pullRequest) {
+      const { number } = p;
+      await inspect(async () =>
+        assertPullText(ctx, lane, await ctx.host!.pullText(number)),
+      );
+    }
   } else if (
     ctx.config.requirePublication &&
     (!lane.publication ||
@@ -732,6 +766,15 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
       );
     block("Required checks are not passing");
   }
+  const verified = await verification(ctx, lane, ev);
+  if (report && verified.length) report.verified = verified;
+  for (const { check, required, state } of verified)
+    if (required && state !== "pass")
+      block(
+        state === "fail"
+          ? `Check ${check} failed on this revision`
+          : `Check ${check} has not run on this revision; run tracks verify ${lane.id}`,
+      );
   if (!ctx.host && ctx.config.strategy !== "ff-only")
     block("Local merge supports ff-only");
   if (ctx.host && ctx.config.strategy === "ff-only")

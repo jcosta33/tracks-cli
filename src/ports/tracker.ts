@@ -14,6 +14,8 @@ export type Issue = {
   statusName?: string;
 };
 
+export type Classification = { labels: string[]; milestone?: string };
+
 export type IssueEvent =
   | {
       kind: "comment";
@@ -28,6 +30,8 @@ export type IssueEvent =
 
 export interface Tracker {
   read(id: string): Promise<Issue>;
+  // How the issue is filed, for a change that inherits it.
+  classification(id: string): Promise<Classification>;
   // Oldest first, and complete: an adapter refuses instead of returning a partial history.
   events(id: string): Promise<IssueEvent[]>;
   // Reads the issue right before writing. Unless it is open and in the expected state, throws

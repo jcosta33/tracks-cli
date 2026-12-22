@@ -197,6 +197,69 @@ tracks. `--issue` only links the track to an issue. Claim the issue with `tracks
 To take over a checkout that was made another way, run `tracks claim ID --path PATH`. It keeps the
 branch and folder it has. The checkout must be clean and must not be the primary one.
 
+### Pull request text, labels and milestone
+
+With a `[pullRequest]` table, `tracks publish` writes the text from parts and refuses a pull request
+that breaks the rules. Everything is checked before the branch is pushed, and again before a merge.
+
+```toml
+[pullRequest]
+title = '^(feat|fix|docs)(\([^)]+\))?: .+$'  # every title must match
+maxBodyBytes = 4000
+milestoneFromIssue = true
+
+[[pullRequest.sections]]
+heading = "### What does this change?"
+from = "summary"                   # --summary
+[[pullRequest.sections]]
+heading = "### How to test"
+from = "test"                      # --test
+[[pullRequest.sections]]
+heading = "### Related issues"
+from = "issue"                     # "Closes #12" or "Related #12"; "None." without an issue
+
+[pullRequest.labels]
+fromIssue = true
+exclude = ["priority:", "status:"] # beginnings of issue labels to leave behind
+types = { fix = "bug" }            # for tracks that take no labels from an issue
+model = true                       # label with the track's --model
+```
+
+- With a `title` rule, a new pull request is named after the track's newest commit unless you pass
+  `--title`. Publishing again keeps the title and every section you do not pass.
+- `--link relates` names the issue without closing it. With an issue section, a closing phrase such
+  as `fixes #3` anywhere else is refused, because GitHub would act on it.
+- `--label NAME` (repeatable) and `--milestone TITLE` work without any of these rules. Labels and
+  milestones must exist. Only the model's label is created, described as `Authored by MODEL`, and
+  only a label with such a description is ever removed.
+- `fromIssue` and `milestoneFromIssue` read the track's issue through `[tracker]`, as the operator
+  when identities are configured.
+
+### Checks
+
+Tracks can run a project's own commands and keep the result:
+
+```toml
+[[checks]]
+name = "lint"
+command = ["pnpm", "lint:changed"]  # run without a shell, in the track's checkout
+publish = true                      # run before each publish; a failure stops the push
+required = true                     # must have passed on the exact revision that merges
+paths = ["src/"]                    # only when a changed path starts with one of these
+timeoutSeconds = 120                # default 600
+```
+
+`tracks verify ID [--check NAME]` runs them by hand. The command gets `TRACKS_ID`, `TRACKS_BASE` and
+`TRACKS_HEAD`, and a JSON object on standard input with the changed `files`, the track's `type` and
+`issue`, and, before a publish, the `title` and `body` about to be written. That is enough for a rule
+only one project needs, such as what a test section must say.
+
+Tracks records the revision, exit code, duration and a digest of the output, and shows them in
+`review` and `readiness`. The full output is kept in Git's common directory under `lanes/checks`.
+Hosting tokens are removed from the environment. The commands come from trusted policy, but they
+usually run code from the track, so a result shows what happened on this machine. It is no
+substitute for a check on the host.
+
 ### Stacks
 
 `tracks open ID --parent OTHER` starts a track on top of another. When the parent has merged, run

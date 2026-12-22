@@ -4,13 +4,15 @@ import { LanesError } from "./runtime";
 const help = `tracks — manage changes in isolated Git worktrees
 
 Usage: tracks [global options] <command> [arguments] [options]
-Commands: init, doctor, issue, status, open, claim, sync, publish, ready, review, checks, readiness, merge, recover, cleanup
+Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready, review, checks, readiness, merge, recover, cleanup
   init [--base BRANCH] [--skip-skill]
   issue show|claim NUMBER
   issue release NUMBER --claim TOKEN
   open ID [--parent ID] [--type TYPE] [--issue ISSUE] [--model MODEL]
   claim ID [--path PATH] [the options of open]
-  publish ID [--title TITLE] [--body BODY]
+  verify ID [--check NAME]
+  publish ID [--title TITLE] [--body BODY | --summary TEXT --test TEXT --link closes|relates]
+             [--model MODEL] [--label NAME]... [--milestone TITLE]
   review ID [--verdict approve|request-changes --signature SHA [--body BODY] [--summary JSON]]
   sync|ready|checks|readiness|merge|cleanup ID
   recover [ID]
@@ -26,6 +28,7 @@ function parse(args: string[]): {
   version: boolean;
 } {
   const flags = new Map<string, string | boolean>();
+  const labels: string[] = [];
   const positional: string[] = [];
   const values = new Set([
     "repo",
@@ -42,6 +45,11 @@ function parse(args: string[]): {
     "signature",
     "summary",
     "claim",
+    "check",
+    "test",
+    "link",
+    "label",
+    "milestone",
   ]);
   const booleans = new Set([
     "json",
@@ -57,13 +65,14 @@ function parse(args: string[]): {
       const name = arg.slice(2);
       if (!values.has(name) && !booleans.has(name))
         throw new LanesError("USAGE", `Unknown option: ${arg}`);
-      if (flags.has(name))
+      if (flags.has(name) && name !== "label")
         throw new LanesError("USAGE", `Duplicate option: ${arg}`);
       if (values.has(name)) {
         const v = args[++i];
         if (!v || v.startsWith("--"))
           throw new LanesError("USAGE", `Missing value for ${arg}`);
         flags.set(name, v);
+        if (name === "label") labels.push(v);
       } else flags.set(name, true);
     } else if (arg.startsWith("-"))
       throw new LanesError("USAGE", `Unknown option: ${arg}`);
@@ -90,7 +99,17 @@ function parse(args: string[]): {
     claim: ["parent", "type", "issue", "model", "path"],
     sync: [],
     ready: [],
-    publish: ["title", "body"],
+    publish: [
+      "title",
+      "body",
+      "summary",
+      "test",
+      "link",
+      "model",
+      "label",
+      "milestone",
+    ],
+    verify: ["check"],
     review: ["verdict", "signature", "body", "summary"],
     readiness: [],
     checks: [],
@@ -172,7 +191,26 @@ function parse(args: string[]): {
       };
       break;
     case "publish":
-      command = { kind, id, title: str("title"), body: str("body") };
+      {
+        const link = str("link");
+        if (link !== undefined && link !== "closes" && link !== "relates")
+          throw new LanesError("USAGE", "--link must be closes or relates");
+        command = {
+          kind,
+          id,
+          title: str("title"),
+          body: str("body"),
+          summary: str("summary"),
+          test: str("test"),
+          link,
+          model: str("model"),
+          labels,
+          milestone: str("milestone"),
+        };
+      }
+      break;
+    case "verify":
+      command = { kind, id, check: str("check") };
       break;
     case "review": {
       const v = str("verdict");

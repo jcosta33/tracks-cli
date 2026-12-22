@@ -24,6 +24,8 @@ import {
   merge,
   recoverDelivery,
 } from "./commands/delivery";
+import type { PublishOptions } from "./commands/publication";
+import { verify } from "./commands/checks";
 import { issue, type IssueCommand } from "./commands/issues";
 import { assertSettled, laneFor, type Context } from "./commands/context";
 
@@ -44,7 +46,8 @@ export type Command =
         | "cleanup";
       id: string;
     }
-  | { kind: "publish"; id: string; title?: string; body?: string }
+  | ({ kind: "publish"; id: string } & PublishOptions)
+  | { kind: "verify"; id: string; check?: string }
   | {
       kind: "review";
       id: string;
@@ -63,6 +66,7 @@ export type RunResults = {
   sync: Awaited<ReturnType<typeof sync>>;
   cleanup: Awaited<ReturnType<typeof cleanup>>;
   publish: Awaited<ReturnType<typeof publish>>;
+  verify: Awaited<ReturnType<typeof verify>>;
   ready: Awaited<ReturnType<typeof ready>>;
   review: Awaited<ReturnType<typeof review>>;
   readiness: Awaited<ReturnType<typeof readiness>>;
@@ -143,6 +147,7 @@ async function runCommand(command: Command, options: Options) {
         userRepository(git.root),
         role,
       ),
+      tracker: () => trackerFor(config, options, userRepository(git.root)),
       policyDigest,
       policyBranch,
       policy: () => policy(role),
@@ -180,7 +185,9 @@ async function runCommand(command: Command, options: Options) {
       case "cleanup":
         return cleanup(ctx, command.id);
       case "publish":
-        return publish(ctx, command.id, command.title, command.body);
+        return publish(ctx, command.id, command);
+      case "verify":
+        return verify(ctx, command.id, command.check);
       case "ready":
         return ready(ctx, command.id);
       case "review":

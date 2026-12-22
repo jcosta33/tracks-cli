@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve as pathResolve } from "node:path";
 import { checkCancelled, LanesError } from "../runtime";
+import { isHostingToken } from "./process";
 
 async function command(
   args: readonly string[],
@@ -38,8 +39,7 @@ async function command(
         delete env[key as keyof typeof env];
     if (withoutTokens)
       for (const key of Object.keys(env))
-        if (/^(GH|GITHUB)_(ENTERPRISE_)?TOKEN$/.test(key))
-          delete env[key as keyof typeof env];
+        if (isHostingToken(key)) delete env[key as keyof typeof env];
     Object.assign(env, extra);
     const child = spawn("git", [...args], {
       cwd,

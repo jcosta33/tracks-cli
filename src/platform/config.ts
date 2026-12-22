@@ -28,6 +28,36 @@ export type Config = {
   // Who the commits of every track are made as.
   commit?: { name: string; email: string };
   tracker?: TrackerConfig;
+  pullRequest?: PullRequestRules;
+  checks: Check[];
+};
+export const sources = ["summary", "test", "issue"] as const;
+export type PullRequestRules = {
+  // A pattern every title must match.
+  title?: string;
+  maxBodyBytes?: number;
+  // The body, top to bottom, and where each part comes from.
+  sections: { heading: string; from: (typeof sources)[number]; empty: string }[];
+  labels: {
+    fromIssue: boolean;
+    // Beginnings of issue labels that are not carried over.
+    exclude: string[];
+    // The label for each type of track that has no issue to take labels from.
+    types: Record<string, string>;
+    model: boolean;
+  };
+  milestoneFromIssue: boolean;
+};
+export type Check = {
+  name: string;
+  command: string[];
+  // Runs before each publish and stops it on failure.
+  publish: boolean;
+  // Must have passed on the merged revision.
+  required: boolean;
+  // Beginnings of the paths it covers; empty covers everything.
+  paths: string[];
+  timeoutSeconds: number;
 };
 const keys = new Set([
   "version",
@@ -53,6 +83,8 @@ const keys = new Set([
   "protectedBy",
   "commit",
   "tracker",
+  "pullRequest",
+  "checks",
 ]);
 export const repositoryName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
@@ -195,6 +227,112 @@ function parseTracker(raw: unknown, repository?: string): TrackerConfig {
     statuses,
   };
 }
+const oneLine = (v: unknown): v is string =>
+  typeof v === "string" && !!v && v === v.trim() && !/[\x00-\x1f\x7f]/.test(v);
+const flag = (v: unknown, name: string): boolean =>
+  v === undefined ? false : typeof v === "boolean" ? v : bad(`Invalid ${name}`);
+const lines = (v: unknown, name: string): string[] =>
+  v === undefined
+    ? []
+    : Array.isArray(v) && v.every(oneLine) && new Set(v).size === v.length
+      ? v
+      : bad(`Invalid ${name}`);
+const positive = (v: unknown, name: string): number =>
+  Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : bad(`Invalid ${name}`);
+function parsePullRequest(raw: unknown): PullRequestRules {
+  const data = table(raw, "pullRequest", [
+    "title",
+    "maxBodyBytes",
+    "sections",
+    "labels",
+    "milestoneFromIssue",
+  ]);
+  if (data.title !== undefined)
+    try {
+      if (!oneLine(data.title)) throw 0;
+      new RegExp(data.title, "u");
+    } catch {
+      bad("Invalid pullRequest title");
+    }
+  if (data.sections !== undefined && !Array.isArray(data.sections))
+    bad("Invalid pullRequest sections");
+  const sections = ((data.sections ?? []) as unknown[]).map((entry) => {
+    const section = table(entry, "pullRequest.sections", ["heading", "from", "empty"]);
+    const { heading, empty = "None." } = section;
+    const from = sources.find((source) => source === section.from);
+    if (!oneLine(heading) || !oneLine(empty) || !from)
+      return bad("Invalid pullRequest section");
+    if (section.empty !== undefined && from !== "issue")
+      bad("Only the issue section can be empty");
+    return { heading, from, empty };
+  });
+  for (const key of ["heading", "from"] as const)
+    if (new Set(sections.map((s) => s[key])).size !== sections.length)
+      bad(`A pullRequest section repeats its ${key}`);
+  const labels = table(data.labels ?? {}, "pullRequest.labels", [
+    "fromIssue",
+    "exclude",
+    "types",
+    "model",
+  ]);
+  const types = labels.types ?? {};
+  if (
+    typeof types !== "object" ||
+    !types ||
+    Array.isArray(types) ||
+    !Object.values(types).every(oneLine)
+  )
+    return bad("Invalid pullRequest.labels types");
+  return {
+    ...(data.title === undefined ? {} : { title: data.title as string }),
+    ...(data.maxBodyBytes === undefined
+      ? {}
+      : { maxBodyBytes: positive(data.maxBodyBytes, "pullRequest maxBodyBytes") }),
+    sections,
+    labels: {
+      fromIssue: flag(labels.fromIssue, "pullRequest.labels fromIssue"),
+      exclude: lines(labels.exclude, "pullRequest.labels exclude"),
+      types: types as Record<string, string>,
+      model: flag(labels.model, "pullRequest.labels model"),
+    },
+    milestoneFromIssue: flag(data.milestoneFromIssue, "pullRequest milestoneFromIssue"),
+  };
+}
+function parseChecks(raw: unknown): Check[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return bad("Invalid checks");
+  const checks = raw.map((entry): Check => {
+    const data = table(entry, "checks", [
+      "name",
+      "command",
+      "publish",
+      "required",
+      "paths",
+      "timeoutSeconds",
+    ]);
+    // The name is also a file name.
+    if (typeof data.name !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(data.name))
+      return bad("Invalid check name");
+    if (
+      !Array.isArray(data.command) ||
+      !data.command.length ||
+      !data.command.every((part) => typeof part === "string" && !part.includes("\0")) ||
+      !data.command[0]
+    )
+      return bad(`Invalid command of check ${data.name}`);
+    return {
+      name: data.name,
+      command: data.command as string[],
+      publish: flag(data.publish, "checks publish"),
+      required: flag(data.required, "checks required"),
+      paths: lines(data.paths, "checks paths"),
+      timeoutSeconds: positive(data.timeoutSeconds ?? 600, "checks timeoutSeconds"),
+    };
+  });
+  if (new Set(checks.map((c) => c.name)).size !== checks.length)
+    bad("Two checks have the same name");
+  return checks;
+}
 export function parseConfig(text: string, root: string): Config {
   let data: Record<string, unknown>;
   try {
@@ -302,12 +440,24 @@ export function parseConfig(text: string, root: string): Config {
     )
   )
     bad("Invalid reviewers");
+  const naming = parseNaming(data.naming ?? {}, prefix);
+  const pullRequest =
+    data.pullRequest === undefined ? undefined : parsePullRequest(data.pullRequest);
+  if (pullRequest && provider === "local")
+    bad("pullRequest needs a provider that has pull requests");
+  if (
+    (pullRequest?.labels.fromIssue || pullRequest?.milestoneFromIssue) &&
+    data.tracker === undefined
+  )
+    bad("Taking labels or a milestone from the issue needs a [tracker]");
+  if (pullRequest?.labels.model && !naming.required.includes("model"))
+    naming.required.push("model");
   return {
     base,
     provider,
     repository,
     remote,
-    naming: parseNaming(data.naming ?? {}, prefix),
+    naming,
     worktreeRoot: resolve(
       root,
       string("worktreeRoot", `../${basename(root)}-lanes`),
@@ -325,6 +475,8 @@ export function parseConfig(text: string, root: string): Config {
     strategy: strategy as Config["strategy"],
     cleanup: bool("cleanup", true),
     protectedBy,
+    checks: parseChecks(data.checks),
+    ...(pullRequest ? { pullRequest } : {}),
     ...(data.commit === undefined ? {} : { commit: parseCommit(data.commit) }),
     ...(data.tracker === undefined
       ? {}

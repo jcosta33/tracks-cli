@@ -12,7 +12,7 @@ habits sits behind an adapter or in committed policy. Sourdaw's setup is the fir
 | Host | Pull requests, reviews, checks, merging | GitHub, plus local Git | [`src/ports/host.ts`](../src/ports/host.ts) is the port, [`src/adapters/github/host.ts`](../src/adapters/github/host.ts) the adapter. |
 | Tracker | Issues, their workflow state and claims | GitHub issues with native statuses | [`src/ports/tracker.ts`](../src/ports/tracker.ts) is the port, [`src/adapters/github/issues.ts`](../src/adapters/github/issues.ts) the adapter. |
 | Identity | Which account writes as author, reviewer or operator | GitHub Apps and token commands | [`src/platform/user.ts`](../src/platform/user.ts) reads who is who, [`src/adapters/github/credentials.ts`](../src/adapters/github/credentials.ts) signs in. |
-| Project rules | Checks and text rules only one project needs | Commands named in policy | Missing. |
+| Project rules | Checks and text rules only one project needs | Commands named in policy | [`src/commands/checks.ts`](../src/commands/checks.ts) runs them. |
 
 An adapter translates between Tracks' types and its service. It refuses partial or malformed data.
 It holds no workflow rules, so a second tracker does not need to reimplement claiming.
@@ -30,8 +30,7 @@ leaves the board to GitHub.
 
 ## What blocks Sourdaw from switching
 
-The core no longer does. What is left is in the command map: publishing rules, review rounds,
-delivery receipts and the commands marked To port. Nothing has run against Sourdaw itself yet.
+The core no longer does. What is left is in the command map: project links, review rounds, delivery receipts and the commands marked To port. Nothing has run against Sourdaw itself yet.
 
 ## Command map
 
@@ -41,7 +40,7 @@ delivery receipts and the commands marked To port. Nothing has run against Sourd
 | `issue:file`, `issue:handback`, `issue:reconcile` | `issue file`, `issue handback`, `issue reconcile` | To port |
 | `lane:open`, `lane:identity` | `open`, `claim` | Ported. `claim ID --path PATH` adopts a lane that is already open. |
 | `lane:sync-parent` | `sync` | Ported. |
-| `lane:publish` | `publish`, `ready` | Partial: needs title and body rules, labels, milestone and project links |
+| `lane:publish` | `publish`, `ready` | Partial: needs `--project` links. Text rules, labels and milestone are policy, and `lane:publish --test` rules for product changes become a check. |
 | `review:prepare`, `review:publish` | `review` | Partial: needs a bundle on disk and findings on changed lines |
 | `review:repair`, `review:confirm` | `review repair`, `review confirm` | To port |
 | `deliver` | `readiness`, `merge` | Partial: needs the manual test report, check provenance, a receipt and issue completion |
@@ -49,6 +48,7 @@ delivery receipts and the commands marked To port. Nothing has run against Sourd
 | `lane:cleanup`, `lane:remove`, `lane:strand`, `lane:prune` | `cleanup` | Partial: needs abandoned work, artifact pruning and a scheduled run |
 | `branch:prune`, `pr:supersede`, `pr:retire` | `prune`, `supersede`, `retire` | To port |
 | `ruleset:harden` | `readiness`, `merge` | Partial: both refuse an unprotected base. Changing repository settings stays a manual step. |
+| none | `verify` | New. Runs the checks policy names and records what happened. |
 | `trustedGithubWriteBootstrap.ts` | none | Not needed in this form. It protects scripts that live in the repository from being edited by a lane. A separately installed binary is not lane code. |
 
 Not ported because they are already retired, one-off or diagnostic: `issue:migrate-status`,

@@ -6,8 +6,10 @@ import type {
   Host,
   HostedCheck,
   HostedReview,
+  Label,
   MergeStrategy,
   Pull,
+  PullText,
   RemoteGit,
 } from "../../ports/host";
 
@@ -51,6 +53,21 @@ const sha = (v: unknown): string => {
   return s;
 };
 const enc = (s: string) => encodeURIComponent(s);
+const label = (v: unknown): Label => {
+  const l = object(v);
+  return {
+    name: string(l.name),
+    ...(typeof l.description === "string" ? { description: l.description } : {}),
+  };
+};
+// GitHub acts on these words before an issue number, a repository's issue or a full address.
+const closing =
+  /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)\b/gi;
+export const closingPhrases = (value: string): string[] => value.match(closing) ?? [];
+export function issueLine(id: string, closes: boolean, repository = ""): string {
+  const name = /^\d+$/.test(id) ? `${repository}#${id}` : id;
+  return `${closes ? "Closes" : "Related"} ${name}`;
+}
 
 export const githubScope = (repository: string): readonly string[] => [
   repository.toLowerCase(),
@@ -452,6 +469,71 @@ export class GitHub implements Host {
         "Created pull request does not match",
       );
     return p;
+  }
+  closingPhrases = closingPhrases;
+  issueLine = issueLine;
+  async pullText(n: number): Promise<PullText> {
+    const p = object(await this.request(`${this.root}/pulls/${number(n)}`));
+    return {
+      title: string(p.title),
+      body: p.body == null ? "" : text(p.body),
+      labels: array(p.labels).map(label),
+      ...(p.milestone == null
+        ? {}
+        : { milestone: string(object(p.milestone).title) }),
+    };
+  }
+  async labels(): Promise<Label[]> {
+    return (await this.pages(`${this.root}/labels`)).map(label);
+  }
+  async createLabel(input: { name: string; description: string }) {
+    const created = label(
+      await this.request(`${this.root}/labels`, "POST", {
+        ...input,
+        color: "8250df",
+      }),
+    );
+    if (created.name !== input.name)
+      throw new LanesError("github_identity", "Created label does not match");
+  }
+  private async milestones(): Promise<{ number: number; title: string }[]> {
+    return (await this.pages(`${this.root}/milestones?state=open`)).map((raw) => {
+      const m = object(raw);
+      return { number: number(m.number), title: string(m.title) };
+    });
+  }
+  async openMilestones(): Promise<string[]> {
+    return (await this.milestones()).map((m) => m.title);
+  }
+  async classify(
+    n: number,
+    change: { add: string[]; remove: string[]; milestone?: string },
+  ): Promise<void> {
+    const issue = `${this.root}/issues/${number(n)}`;
+    if (change.add.length)
+      await this.request(`${issue}/labels`, "POST", { labels: change.add });
+    for (const name of change.remove)
+      await this.request(`${issue}/labels/${enc(name)}`, "DELETE");
+    if (change.milestone !== undefined) {
+      const found = (await this.milestones()).find(
+        (m) => m.title === change.milestone,
+      );
+      if (!found)
+        throw new LanesError("github_identity", "The milestone is no longer open");
+      await this.request(issue, "PATCH", { milestone: found.number });
+    }
+    const now = await this.pullText(n);
+    const has = (name: string) =>
+      now.labels.some((l) => l.name.toLowerCase() === name.toLowerCase());
+    if (
+      !change.add.every(has) ||
+      change.remove.some(has) ||
+      (change.milestone !== undefined && now.milestone !== change.milestone)
+    )
+      throw new LanesError(
+        "github_identity",
+        "Labels or milestone could not be verified",
+      );
   }
   async markReady(
     n: number,

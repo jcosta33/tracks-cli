@@ -2,6 +2,7 @@ import type { GitHub } from "./host";
 import { LanesError } from "../../runtime";
 import {
   workStates,
+  type Classification,
   type Issue,
   type IssueEvent,
   type Tracker,
@@ -120,6 +121,30 @@ export class GitHubIssues implements Tracker {
 
   async read(id: string): Promise<Issue> {
     return (await this.load(id)).issue;
+  }
+  async classification(id: string): Promise<Classification> {
+    const raw = object(
+      await this.api.request(`${this.api.root}/issues/${this.number(id)}`),
+      "issue",
+    );
+    if (raw.pull_request !== undefined)
+      throw new LanesError("TRACKER_STATE", `${id} is a pull request, not an issue`);
+    if (!Array.isArray(raw.labels)) return malformed("issue labels");
+    return {
+      labels: raw.labels.map((label) =>
+        typeof label === "string"
+          ? label
+          : string(object(label, "issue label").name, "issue label"),
+      ),
+      ...(raw.milestone
+        ? {
+            milestone: string(
+              object(raw.milestone, "milestone").title,
+              "milestone",
+            ),
+          }
+        : {}),
+    };
   }
   async setState(
     id: string,

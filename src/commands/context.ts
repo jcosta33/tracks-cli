@@ -5,10 +5,13 @@ import { Config, actorFor, type Policy } from "../platform/config";
 import { Lane, Pending, State, Target } from "../platform/state";
 import { LanesError, Options } from "../runtime";
 import type { Host } from "../ports/host";
+import type { Tracker } from "../ports/tracker";
 export type Context = {
   git: Git;
   config: Config;
   host?: Host;
+  // The issue tracker, which refuses when policy has none.
+  tracker: () => Tracker;
   policyDigest: string;
   // The branch the policy comes from. No track may be on it.
   policyBranch: string;
