@@ -202,8 +202,8 @@ cleanup = true
   repository, organization and enterprise rules for the base branch
   (`GET /repos/{owner}/{repo}/rules/branches/{branch}`). Merge needs at least
   one enforced required status check from either source: classic protection
-  with strict up-to-date checks, administrator enforcement and a required
-  context, or a ruleset with a required status check (strict checks are not
+  with strict up-to-date checks (unless `requireCurrentBase` is off),
+  administrator enforcement and a required context, or a ruleset with a required status check (strict checks are not
   required for rulesets). Merge also refuses a base whose rules require a merge
   queue or do not allow the configured `strategy`, and refuses the `merge`
   method when classic protection or a ruleset requires linear history (classic

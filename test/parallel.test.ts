@@ -97,6 +97,32 @@ test("the active limit holds when tracks open at the same time", () =>
     expect((await run({ kind: "status" }, owner)).pending).toEqual([]);
   }), 60000);
 
+test("reads and writes at the same time wait instead of failing", () =>
+  scenario("maxActive=20", async ({ repo }) => {
+    // Separate processes, because one process would take turns.
+    const worker = `
+      import { Store } from ${JSON.stringify(join(import.meta.dir, "../src/platform/state"))};
+      const store = new Store(${JSON.stringify(join(repo, ".git"))});
+      const id = process.argv[1];
+      for (let i = 0; i < 40; i++) {
+        store.update((s) => {
+          s.lanes[id] = { id, branch: id, path: id, owner: String(i), target: { ref: "", sha: "" }, phase: "active", reviews: [] };
+        });
+        for (let j = 0; j < 10; j++) store.read();
+      }`;
+    const done = await Promise.all(
+      ["a", "b", "c", "d"].map(async (id) => {
+        const p = Bun.spawn([process.execPath, "-e", worker, id], { stderr: "pipe" });
+        const error = await new Response(p.stderr).text();
+        return [await p.exited, error];
+      }),
+    );
+    expect(done).toEqual(done.map(() => [0, ""]));
+    expect(
+      Object.values(new Store(join(repo, ".git")).read().lanes).map((l) => l.owner),
+    ).toEqual(["39", "39", "39", "39"]);
+  }), 60000);
+
 test("two merges into one local base never lose work or strand a journal", () =>
   scenario("approvals=1", async ({ owner, repo, git, store, track }) => {
     const heads = { a: await track("a"), b: await track("b") };

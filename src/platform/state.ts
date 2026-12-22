@@ -225,6 +225,7 @@ export class Store {
     let db: Database | undefined;
     try {
       db = new Database(this.file, { readonly: true });
+      db.exec("PRAGMA busy_timeout=10000");
       const table = db
         .query(
           "SELECT name FROM sqlite_master WHERE type='table' AND name='state'",
@@ -310,6 +311,8 @@ export class Store {
       decode(value);
       const db = new Database(this.file, { create: true });
       try {
+        // Commands on other tracks read without the mutex.
+        db.exec("PRAGMA busy_timeout=10000");
         db.exec("PRAGMA synchronous=FULL");
         db.exec(
           "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",

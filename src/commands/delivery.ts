@@ -56,6 +56,29 @@ async function remoteTip(
     return fail("Remote branch result is ambiguous");
   return match[1]!;
 }
+async function ensureCommit(ctx: Context, url: string, sha: string) {
+  if ((await ctx.git.run(["cat-file", "-e", `${sha}^{commit}`])).code !== 0)
+    await ctx.git.exec([
+      "fetch",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--",
+      url,
+      sha,
+    ]);
+}
+// The tree of head merged into base, or undefined when they conflict.
+async function mergedTree(
+  ctx: Context,
+  base: string,
+  head: string,
+): Promise<string | undefined> {
+  const merged = await ctx.git.run(["merge-tree", "--write-tree", base, head]);
+  if (merged.code === 0) return merged.out.toString("utf8").trim();
+  if (merged.code !== 1)
+    fail("Cannot compute the merge; a moving base needs Git 2.38 or newer");
+  return undefined;
+}
 async function sourceTrees(
   ctx: Context,
   base: string,
@@ -97,15 +120,7 @@ export async function verifyHostedResult(
   const url = await ctx.git.exec(["remote", "get-url", "--push", remote]);
   if (pushDigest(ctx, remote, url) !== expectedPushDigest)
     return fail("Merge destination changed");
-  if ((await ctx.git.run(["cat-file", "-e", `${result}^{commit}`])).code !== 0)
-    await ctx.git.exec([
-      "fetch",
-      "--no-tags",
-      "--no-write-fetch-head",
-      "--",
-      url,
-      result,
-    ]);
+  await ensureCommit(ctx, url, result);
   const reject = (): never => {
     throw new LanesError(
       "MERGE_RESULT_MISMATCH",
@@ -114,15 +129,7 @@ export async function verifyHostedResult(
   };
   const tip = await remoteTip(ctx, url, lane, lane.target.ref);
   if (!tip) return reject();
-  if ((await ctx.git.run(["cat-file", "-e", `${tip}^{commit}`])).code !== 0)
-    await ctx.git.exec([
-      "fetch",
-      "--no-tags",
-      "--no-write-fetch-head",
-      "--",
-      url,
-      tip,
-    ]);
+  await ensureCommit(ctx, url, tip);
   if (!(await ctx.git.isAncestor(result, tip))) return reject();
   const resultTree = await ctx.git.exec(["rev-parse", `${result}^{tree}`]);
   const parents = (
@@ -138,16 +145,9 @@ export async function verifyHostedResult(
       !landedOn ||
       strategy === "rebase" ||
       others.join() !== (strategy === "merge" ? head : "") ||
-      !(await ctx.git.isAncestor(base, landedOn))
+      !(await ctx.git.isAncestor(base, landedOn)) ||
+      (await mergedTree(ctx, landedOn, head)) !== resultTree
     )
-      return reject();
-    const merged = await ctx.git.run([
-      "merge-tree",
-      "--write-tree",
-      landedOn,
-      head,
-    ]);
-    if (merged.code !== 0 || merged.out.toString("utf8").trim() !== resultTree)
       return reject();
     return;
   }
@@ -243,7 +243,8 @@ function checkPull(
   lane: Lane,
   p: Pull,
   head: string,
-  base: string,
+  // Undefined when only the identity of the pull request matters.
+  base: string | undefined,
   ready = false,
 ): void {
   if (
@@ -252,7 +253,9 @@ function checkPull(
     p.branch !== lane.branch ||
     p.base !== lane.target.ref.replace(/^refs\/heads\//, "") ||
     p.head !== head ||
-    (ctx.config.requireCurrentBase && p.baseHead !== base) ||
+    (base !== undefined &&
+      ctx.config.requireCurrentBase &&
+      p.baseHead !== base) ||
     !eq(p.headRepository, ctx.config.repository!) ||
     !eq(p.baseRepository, ctx.config.repository!) ||
     (ready && p.draft)
@@ -755,11 +758,22 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
         ctx.config.strategy as MergeStrategy,
         ctx.config.requireCurrentBase,
       );
-      if (
-        ctx.config.requireCurrentBase &&
-        (await gh.branchHead(p.base)) !== ev.base
-      )
-        fail("Remote base has advanced");
+      const tip = await gh.branchHead(p.base);
+      if (ctx.config.requireCurrentBase) {
+        if (tip !== ev.base) fail("Remote base has advanced");
+      } else {
+        // The host's base may have moved, but only forward, and only so that the same patch lands.
+        const remote = await assertRemote(ctx, false);
+        const url = await ctx.git.exec(["remote", "get-url", "--push", remote]);
+        await ensureCommit(ctx, url, tip);
+        if (
+          !(await ctx.git.isAncestor(ev.base, tip)) ||
+          (await ctx.git.exec(["merge-base", tip, ev.head])) !== ev.mergeBase
+        )
+          fail("Remote base no longer matches the reviewed change; sync first");
+        if (!(await mergedTree(ctx, tip, ev.head)))
+          fail("Track conflicts with the remote base; sync first");
+      }
       if (report && p.draft) return;
       const current = await currentPull(ctx, lane, ev.head, ev.base, true);
       if (lane.pending?.kind === "merge" && !report)
@@ -939,7 +953,8 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
         complete(ctx, lane);
         return { recovered: "branch-pushed" };
       }
-      checkPull(ctx, lane, p, pending.before, pending.target.sha);
+      // The base may have moved since. Later commands compare it again.
+      checkPull(ctx, lane, p, pending.before, undefined);
       publication = { ...publication, number: p.number, url: p.url };
     }
     lane.publication = publication;
@@ -1013,20 +1028,23 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
     let result: string;
     if (gh && pending.publication?.number) {
       const p = await gh.pull(pending.publication.number);
-      if (p.state === "open" && !p.merged) {
-        checkPull(ctx, lane, p, pending.before, pending.target.sha);
+      if (
+        p.number !== pending.publication.number ||
+        p.branch !== lane.branch ||
+        !eq(p.baseRepository, ctx.config.repository!) ||
+        !eq(p.headRepository, ctx.config.repository!)
+      )
+        fail("Pull request identity does not match pending merge");
+      // Whatever happened to it since, an unmerged pull request was not merged.
+      if (!p.merged) {
         complete(ctx, lane);
         return { recovered: "no-effect" };
       }
       if (
-        !p.merged ||
         p.state !== "closed" ||
         p.head !== pending.before ||
         !p.mergeSha ||
-        p.branch !== lane.branch ||
-        p.base !== pending.target.ref.replace(/^refs\/heads\//, "") ||
-        !eq(p.baseRepository, ctx.config.repository!) ||
-        !eq(p.headRepository, ctx.config.repository!)
+        p.base !== pending.target.ref.replace(/^refs\/heads\//, "")
       )
         fail("Merge outcome is unknown");
       if (!pending.mergeStrategy || !pending.pushDigest)

@@ -12,12 +12,14 @@ async function scenario(
   strategy: Method,
   policy: string,
   body: (h: {
-    host: { extra: boolean; interrupt: boolean };
+    host: { extra: boolean; interrupt: boolean; refuse: boolean };
     path: string;
     commit: (cwd: string, file: string, text?: string) => Promise<string>;
     // Another change lands on the base, and the local tracking ref learns of it.
     moveBase: (file?: string, text?: string) => Promise<string>;
     show: (file: string) => string;
+    // Drops the newest base commit on the host only.
+    rewindBase: () => void;
     as: (command: Parameters<typeof run>[0], actor?: string) => Promise<any>;
   }) => Promise<void>,
 ) {
@@ -48,7 +50,7 @@ async function scenario(
     git(cwd, "commit", "-m", file);
     return git(cwd, "rev-parse", "HEAD");
   };
-  const host = { extra: false, interrupt: false };
+  const host = { extra: false, interrupt: false, refuse: false };
   const state = { opened: false, draft: true, merged: "" };
   const reviews: unknown[] = [];
   const tip = (branch: string) => git(bare, "rev-parse", `refs/heads/${branch}`);
@@ -128,6 +130,7 @@ async function scenario(
         return Response.json({ sha: head, statuses: [] });
       if (call === "PUT /pulls/1/merge") {
         expect(input).toEqual({ sha: head, merge_method: strategy });
+        if (host.refuse) return Response.json({}, { status: 405 });
         land();
         return host.interrupt
           ? Response.json({}, { status: 502 })
@@ -166,6 +169,9 @@ async function scenario(
       commit,
       as,
       show: (file) => git(bare, "show", `main:${file}`),
+      rewindBase: () => {
+        git(bare, "update-ref", "refs/heads/main", "main^");
+      },
       async moveBase(file = "elsewhere.txt", text) {
         git(other, "pull", "-q", "--ff-only");
         const sha = await commit(other, file, text);
@@ -220,6 +226,37 @@ test("a landed result that is not the reviewed change is refused", () =>
       code: "MERGE_RESULT_MISMATCH",
     });
     expect((await as({ kind: "status" })).pending).toHaveLength(1);
+  }), 120000);
+
+test("a base that was rewritten or conflicts is refused before merging", () =>
+  scenario("squash", "requireCurrentBase=false\n", async ({ as, moveBase, rewindBase }) => {
+    await moveBase("dropped.txt");
+    await as({ kind: "sync", id: "feature" });
+    await as({ kind: "publish", id: "feature" });
+    await approve(as);
+    rewindBase();
+    await expect(as({ kind: "merge", id: "feature" })).rejects.toThrow(
+      "no longer matches the reviewed change",
+    );
+    expect((await as({ kind: "status" })).pending).toEqual([]);
+  }).then(() =>
+    scenario("squash", "requireCurrentBase=false\n", async ({ as, moveBase }) => {
+      await approve(as);
+      await moveBase("feature.txt", "conflict");
+      await expect(as({ kind: "merge", id: "feature" })).rejects.toThrow("conflicts");
+      expect((await as({ kind: "status" })).pending).toEqual([]);
+    }),
+  ), 120000);
+
+test("a refused merge is settled even after the base moved", () =>
+  scenario("squash", "", async ({ as, moveBase, host }) => {
+    await approve(as);
+    host.refuse = true;
+    await expect(as({ kind: "merge", id: "feature" })).rejects.toThrow("HTTP 405");
+    await moveBase();
+    expect(await as({ kind: "recover", id: "feature" })).toEqual({
+      recovered: "no-effect",
+    });
   }), 120000);
 
 test("a new commit still needs a new approval when the base may move", () =>
