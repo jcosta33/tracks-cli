@@ -150,6 +150,8 @@ async function scenario(
     git(repo, "init", "-b", "main");
     git(repo, "config", "user.name", "Test");
     git(repo, "config", "user.email", "test@example.test");
+    // Tracks reads the machine's settings and this helper does not, so fix the one that rewrites files.
+    git(repo, "config", "core.autocrlf", "false");
     git(repo, "config", "lanes.policyRef", "refs/heads/main");
     git(repo, "remote", "add", "origin", bare);
     await commit(

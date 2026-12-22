@@ -3,7 +3,7 @@ import { generateKeyPairSync, createVerify } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { GitHub } from "../src/adapters/github/host";
 import { parseUserConfig, type Identity, type Role } from "../src/platform/user";
 import { discoverGit } from "../src/platform/git";
@@ -219,7 +219,7 @@ test("user configuration is strict", () => {
     parseUserConfig(
       `version=1\n[[repositories]]\npath="/r"\nrepository="acme/repo"\n${extra}`,
     );
-  expect(entry("")()).toMatchObject([{ path: "/r", simulated: false }]);
+  expect(entry("")()).toMatchObject([{ path: resolve("/r"), simulated: false }]);
   const table = "[repositories.identities.author]\nlogin=\"a\"\n";
   expect(entry(`${table}command=["x"]`)()[0]!.identities!.author!.kind).toBe("command");
   for (const extra of [
