@@ -189,7 +189,9 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
   if (command.kind === "issue") {
     const { config } = await policy("operator");
     const tracker = trackerFor(config, options, userRepository(git.root));
-    return issue(command, config, options, tracker);
+    return issue(command, config, options, tracker, () =>
+      Object.values(new Store(git.commonDir, options.signal).read().lanes),
+    );
   }
   const store = new Store(git.commonDir, options.signal);
   if (command.kind === "cleanup" && command.id === undefined) return tidy(store, options);

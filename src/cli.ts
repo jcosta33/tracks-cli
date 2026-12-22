@@ -8,6 +8,10 @@ Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready
   init [--base BRANCH] [--skip-skill]
   issue show|claim NUMBER
   issue release NUMBER --claim TOKEN
+  issue handback NUMBER --claim TOKEN --to ready|backlog [--label NAME]
+  issue file --title TITLE --body TEXT|@FILE [--label NAME]... [--milestone TITLE] [--to ready|backlog]
+  issue edit NUMBER --edits JSON|@FILE
+  issue close NUMBER [--by NUMBER] [--reason TEXT]
   open ID [--parent ID] [--type TYPE] [--issue ISSUE] [--model MODEL]
   claim ID [--path PATH] [the options of open]
   verify ID [--check NAME]
@@ -27,6 +31,18 @@ Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready
   recover [ID]
 Global: --repo PATH  --actor ACTOR  --dry-run  --json  --non-interactive  --help  --version
 `;
+const issueOptions: Record<
+  Extract<Command, { kind: "issue" }>["action"],
+  string[]
+> = {
+  show: [],
+  claim: [],
+  release: ["claim"],
+  handback: ["claim", "to", "label"],
+  file: ["title", "body", "label", "milestone", "to"],
+  edit: ["edits"],
+  close: ["by", "reason"],
+};
 function parse(args: string[]): {
   command?: Command;
   cwd: string;
@@ -65,6 +81,8 @@ function parse(args: string[]): {
     "reason",
     "report",
     "by",
+    "to",
+    "edits",
   ]);
   const booleans = new Set([
     "all",
@@ -109,7 +127,7 @@ function parse(args: string[]): {
   const allowed: Record<string, string[]> = {
     init: ["base", "skip-skill"],
     doctor: [],
-    issue: ["claim"],
+    issue: [...new Set(Object.values(issueOptions).flat())],
     status: [],
     recover: [],
     open: ["parent", "type", "issue", "model"],
@@ -160,17 +178,45 @@ function parse(args: string[]): {
     if (!globals.has(k) && !allowed[kind]!.includes(k))
       throw new LanesError("USAGE", `Option --${k} is not valid for ${kind}`);
   if (kind === "issue") {
-    const [, action, number] = positional;
+    const [, name, number] = positional;
     if (
-      (action !== "show" && action !== "claim" && action !== "release") ||
-      !number ||
-      positional.length !== 3
+      !name ||
+      !Object.hasOwn(issueOptions, name) ||
+      positional.length !== (name === "file" ? 2 : 3)
     )
-      throw new LanesError("USAGE", "Expected issue show|claim|release NUMBER");
-    if ((action === "release") !== flags.has("claim"))
-      throw new LanesError("USAGE", "Only issue release takes --claim TOKEN");
+      throw new LanesError(
+        "USAGE",
+        "Expected issue show|claim|release|handback|edit|close NUMBER, or issue file",
+      );
+    const action = name as keyof typeof issueOptions;
+    for (const k of flags.keys())
+      if (!globals.has(k) && !issueOptions[action].includes(k))
+        throw new LanesError("USAGE", `Option --${k} is not valid for issue ${action}`);
+    if (["release", "handback"].includes(action) && !flags.has("claim"))
+      throw new LanesError("USAGE", `issue ${action} needs --claim TOKEN`);
     return {
-      command: { kind, action, issue: number, claim: str("claim") },
+      command:
+        action === "file"
+          ? {
+              kind,
+              action,
+              title: str("title"),
+              body: str("body"),
+              milestone: str("milestone"),
+              to: str("to"),
+              labels,
+            }
+          : {
+              kind,
+              action,
+              issue: number!,
+              claim: str("claim"),
+              to: str("to"),
+              label: str("label"),
+              edits: str("edits"),
+              by: str("by"),
+              reason: str("reason"),
+            },
       cwd: str("repo") ?? process.cwd(),
       actor: str("actor"),
       dryRun: flags.has("dry-run"),

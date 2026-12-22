@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Config } from "../platform/config";
+import type { Lane } from "../platform/state";
 import { LanesError, type Options } from "../runtime";
 import type {
   Issue,
@@ -8,13 +9,21 @@ import type {
   TrackerConfig,
   WorkState,
 } from "../ports/tracker";
+import { closeIssue, editIssue, fileIssue, known, type FileOptions } from "./filing";
 
-export type IssueCommand = {
+export type IssueCommand =
+  | {
   kind: "issue";
-  action: "show" | "claim" | "release";
+  action: "show" | "claim" | "release" | "handback" | "edit" | "close";
   issue: string;
   claim?: string;
-};
+  // Where a handed back issue goes, and a label that says why.
+  to?: string;
+  label?: string;
+  edits?: string;
+  by?: string;
+  reason?: string;
+} | ({ kind: "issue"; action: "file" } & FileOptions);
 export type Claim = {
   token: string;
   commentId: string;
@@ -77,8 +86,21 @@ export async function issue(
   config: Config,
   options: Options,
   tracker: Tracker,
+  // The tracks of this repository, to see what became of an issue.
+  lanes: () => Lane[] = () => [],
 ) {
   const settings = config.tracker!;
+  if (command.action === "file") return fileIssue(tracker, command, options);
+  if (command.action === "edit")
+    return editIssue(tracker, command.issue, command.edits, options);
+  if (command.action === "close")
+    return closeIssue(
+      tracker,
+      command.issue,
+      command,
+      describe(activeClaims(await tracker.events(command.issue), settings)),
+      options,
+    );
   if (command.action === "show") {
     const found = await tracker.read(command.issue);
     return {
@@ -90,12 +112,31 @@ export async function issue(
     return claimIssue(tracker, settings, command.issue, !!options.dryRun);
   if (!command.claim || !tokenPattern.test(command.claim))
     throw new LanesError("USAGE", "Release needs --claim with the claim token");
+  let ending: Ending = { action: "release", from: ["active"], to: "ready" };
+  if (command.action === "handback") {
+    const { to, label } = command;
+    if (to !== "ready" && to !== "backlog")
+      throw new LanesError("USAGE", "Handback needs --to ready or --to backlog");
+    assertDelivered(command.issue, lanes());
+    const found = await tracker.read(command.issue);
+    if (!found.open)
+      blocked(`Issue ${command.issue} is closed, so there is nothing to hand back`);
+    ending = {
+      action: "handback",
+      from: ["active", "review"],
+      to,
+      ...(label === undefined
+        ? {}
+        : { label: known([label], await tracker.labels(), "label")[0] }),
+    };
+  }
   return releaseIssue(
     tracker,
     settings,
     command.issue,
     command.claim,
     !!options.dryRun,
+    ending,
   );
 }
 
@@ -195,6 +236,27 @@ async function claimIssue(
   }
 }
 
+// How a claim ends: from which states the issue moves, where to, and with which label.
+type Ending = {
+  action: "release" | "handback";
+  from: WorkState[];
+  to: WorkState;
+  label?: string;
+};
+// Handing back says that a part landed and the rest is for somebody else.
+function assertDelivered(id: string, lanes: Lane[]): void {
+  const own = lanes.filter((lane) => lane.issue === id);
+  const working = own.filter((lane) => lane.phase === "active");
+  if (working.length)
+    blocked(
+      `Tracks still work on issue ${id}: ${working.map((l) => l.id).join(", ")}`,
+    );
+  if (!own.some((lane) => lane.merged))
+    blocked(
+      `No track for issue ${id} has merged here; use tracks issue release instead`,
+    );
+}
+
 // Release always ends the named claim. The status goes back to ready only when it still says
 // active and nobody else holds the issue, so a release never undoes a later move.
 async function releaseIssue(
@@ -203,7 +265,9 @@ async function releaseIssue(
   id: string,
   token: string,
   dryRun: boolean,
+  ending: Ending,
 ) {
+  const { action, from, to, label } = ending;
   const found = await tracker.read(id);
   const events = await tracker.events(id);
   const matches = claimsIn(events, config).filter((c) => c.token === token);
@@ -214,7 +278,13 @@ async function releaseIssue(
         : `Issue ${id} has no claim ${token}`,
     );
   const claim = matches[0]!;
-  if (dryRun) return { dryRun: true, action: "release", issue: found, claim };
+  if (dryRun) return {
+      dryRun: true,
+      action,
+      issue: found,
+      claim,
+      ...(action === "handback" ? { to, label } : {}),
+    };
   if (!claim.released) {
     await tracker.editComment(
       claim.commentId,
@@ -235,12 +305,12 @@ async function releaseIssue(
   try {
     const now = await tracker.read(id);
     const kept = (note?: string) => ({
-      action: "release",
+      action,
       issue: now,
       statusChanged: false,
       ...(note ? { note } : {}),
     });
-    if (!now.open || now.state !== "active") return kept();
+    if (!now.open || !now.state || !from.includes(now.state)) return kept();
     // Read the claims after the status. A claim that made the issue active is then visible.
     const current = currentClaims(await tracker.events(id), config);
     const holders = current.filter((c) => !c.released);
@@ -253,15 +323,16 @@ async function releaseIssue(
       return kept(
         `Issue ${id} is still ${now.statusName} with no active claim, but this claim did not put it there; set its status by hand if nobody is working on it`,
       );
+    if (label !== undefined) await tracker.addLabel(id, label);
     return {
-      action: "release",
-      issue: await moveTo(tracker, id, "ready", "active"),
+      action,
+      issue: await moveTo(tracker, id, to, now.state),
       statusChanged: true,
     };
   } catch (e) {
     throw new LanesError(
       "RELEASE_INCOMPLETE",
-      `The claim is released, but issue ${id} was not confirmed as ${config.statuses.ready} (${reason(e)}); run the same release again`,
+      `The claim is released, but issue ${id} was not confirmed as ${config.statuses[to]} (${reason(e)}); run the same ${action} again`,
       { issue: id, token },
     );
   }

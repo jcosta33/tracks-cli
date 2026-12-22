@@ -123,12 +123,7 @@ export class GitHubIssues implements Tracker {
     return (await this.load(id)).issue;
   }
   async classification(id: string): Promise<Classification> {
-    const raw = object(
-      await this.api.request(`${this.api.root}/issues/${this.number(id)}`),
-      "issue",
-    );
-    if (raw.pull_request !== undefined)
-      throw new LanesError("TRACKER_STATE", `${id} is a pull request, not an issue`);
+    const raw = await this.raw(id);
     if (!Array.isArray(raw.labels)) return malformed("issue labels");
     return {
       labels: raw.labels.map((label) =>
@@ -149,14 +144,14 @@ export class GitHubIssues implements Tracker {
   async setState(
     id: string,
     state: WorkState,
-    expected: WorkState,
+    expected: WorkState | undefined,
   ): Promise<void> {
     const { issue, nodeId, statusIds } = await this.load(id);
     if (!issue.open) throw new LanesError("TRACKER_STATE", `Issue ${id} is closed`);
     if (issue.state !== expected)
       throw new LanesError(
         "TRACKER_STATE",
-        `Issue ${id} is ${issue.statusName ?? "without a status"}, not ${this.config.statuses[expected]}`,
+        `Issue ${id} is ${issue.statusName ?? "without a status"}, not ${expected ? this.config.statuses[expected] : "without one"}`,
       );
     const data = await this.graphql(writeMutation, {
       issueId: nodeId,
@@ -225,16 +220,85 @@ export class GitHubIssues implements Tracker {
       },
     ];
   }
-  async close(id: string): Promise<void> {
-    const path = `${this.api.root}/issues/${this.number(id)}`;
-    const found = object(await this.api.request(path), "issue");
+  private path(id: string): string {
+    return `${this.api.root}/issues/${this.number(id)}`;
+  }
+  private async raw(id: string): Promise<Obj> {
+    const found = object(await this.api.request(this.path(id)), "issue");
     if (found.pull_request !== undefined)
       throw new LanesError("TRACKER_STATE", `${id} is a pull request, not an issue`);
+    return found;
+  }
+  async labels(): Promise<string[]> {
+    return (await this.api.labels()).map((l) => l.name);
+  }
+  async openMilestones(): Promise<string[]> {
+    return this.api.openMilestones();
+  }
+  async create(input: {
+    title: string;
+    body: string;
+    labels: string[];
+    milestone?: string;
+  }): Promise<string> {
+    const { milestone, ...rest } = input;
+    const number =
+      milestone === undefined ? undefined : await this.api.milestoneNumber(milestone);
+    const created = object(
+      await this.api.request(`${this.api.root}/issues`, "POST", {
+        ...rest,
+        ...(number === undefined ? {} : { milestone: number }),
+      }),
+      "issue",
+    );
+    if (!Number.isSafeInteger(created.number)) return malformed("issue number");
+    return String(created.number);
+  }
+  async openIssues() {
+    return (await this.api.pages(`${this.api.root}/issues?state=open`)).flatMap((raw) => {
+      const found = object(raw, "issue");
+      return found.pull_request === undefined
+        ? [
+            {
+              id: String(found.number),
+              title: string(found.title, "issue title"),
+              url: string(found.html_url, "issue URL"),
+            },
+          ]
+        : [];
+    });
+  }
+  async body(id: string): Promise<string> {
+    const { body } = await this.raw(id);
+    return body == null ? "" : typeof body === "string" ? body : malformed("issue body");
+  }
+  async setBody(id: string, body: string, expected: string): Promise<void> {
+    if ((await this.body(id)) !== expected)
+      throw new LanesError("TRACKER_STATE", `Issue ${id} changed meanwhile; nothing was written`);
+    const written = object(
+      await this.api.request(this.path(id), "PATCH", { body }),
+      "issue",
+    );
+    if (written.body !== body)
+      throw new LanesError("github_response", "GitHub did not store the text as written");
+  }
+  async addLabel(id: string, name: string): Promise<void> {
+    await this.api.request(`${this.path(id)}/labels`, "POST", { labels: [name] });
+    const { labels } = await this.classification(id);
+    if (!labels.some((l) => l.toLowerCase() === name.toLowerCase()))
+      throw new LanesError("github_response", "GitHub did not add the label");
+  }
+  mention(id: string): string {
+    return `#${this.number(id)}`;
+  }
+  async close(id: string, as: "done" | "dropped" = "done"): Promise<void> {
+    const path = this.path(id);
+    const found = await this.raw(id);
     if (found.state === "closed") return;
     const closed = object(
       await this.api.request(path, "PATCH", {
         state: "closed",
-        state_reason: "completed",
+        state_reason: as === "done" ? "completed" : "not_planned",
       }),
       "issue",
     );

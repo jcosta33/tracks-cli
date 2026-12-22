@@ -30,7 +30,7 @@ All commands accept \`--repo PATH\`, \`--actor ACTOR\`, \`--json\`, \`--dry-run\
 
 ## Issues
 
-When policy has a \`[tracker]\` table, claim an issue before starting it with \`tracks issue claim NUMBER --json\` and keep \`result.token\`. A refusal means the issue is not ready or someone else holds it, so choose other work. If you stop without delivering, run \`tracks issue release NUMBER --claim TOKEN\`. Use \`tracks issue show NUMBER\` to inspect the status and active claim. Never release a claim you do not own. On an incomplete or unknown claim, follow the recovery in the error.
+When policy has a \`[tracker]\` table, claim an issue before starting it with \`tracks issue claim NUMBER --json\` and keep \`result.token\`. A refusal means the issue is not ready or someone else holds it, so choose other work. If you stop without delivering, run \`tracks issue release NUMBER --claim TOKEN\`. When your part merged and the issue stays open for more work, run \`tracks issue handback NUMBER --claim TOKEN --to ready|backlog\` instead. When the person asks for a new issue, or your assignment covers it, use \`tracks issue file --title TITLE --body TEXT|@FILE\`. \`tracks issue edit NUMBER --edits JSON\` with \`{"from","to"}\` entries updates its text, and \`tracks issue close NUMBER --by NUMBER|--reason TEXT\` closes one that will not be done; close only what you were asked to. Use \`tracks issue show NUMBER\` to inspect the status and active claim. Never release a claim you do not own. On an incomplete or unknown claim, follow the recovery in the error.
 
 ## Recovery
 

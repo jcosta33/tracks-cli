@@ -36,9 +36,29 @@ export interface Tracker {
   events(id: string): Promise<IssueEvent[]>;
   // Reads the issue right before writing. Unless it is open and in the expected state, throws
   // TRACKER_STATE without writing. Services without a conditional write leave a short gap.
-  setState(id: string, state: WorkState, expected: WorkState): Promise<void>;
-  // Closes the issue as done. A closed issue stays as it is.
-  close(id: string): Promise<void>;
+  setState(
+    id: string,
+    state: WorkState,
+    expected: WorkState | undefined,
+  ): Promise<void>;
+  // Closes the issue as done unless told otherwise. A closed issue stays as it is.
+  close(id: string, as?: "done" | "dropped"): Promise<void>;
+  labels(): Promise<string[]>;
+  openMilestones(): Promise<string[]>;
+  // Labels and the milestone must exist. Returns the new issue's ID.
+  create(input: {
+    title: string;
+    body: string;
+    labels: string[];
+    milestone?: string;
+  }): Promise<string>;
+  openIssues(): Promise<{ id: string; title: string; url: string }[]>;
+  body(id: string): Promise<string>;
+  // Writes only while the body is still the expected one, apart from a short gap.
+  setBody(id: string, body: string, expected: string): Promise<void>;
+  addLabel(id: string, name: string): Promise<void>;
+  // How a text on the service refers to an issue, without closing it.
+  mention(id: string): string;
   comment(id: string, body: string): Promise<{ id: string }>;
   editComment(commentId: string, body: string): Promise<void>;
   deleteComment(commentId: string): Promise<void>;

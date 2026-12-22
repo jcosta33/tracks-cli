@@ -512,6 +512,18 @@ review = "In review"
 - `tracks issue release NUMBER --claim TOKEN` ends that claim. The issue returns to ready only if
   it is still in the active status and nobody else holds it. `statusChanged` says whether it moved.
 - `tracks issue show NUMBER` prints the status and the active claim.
+- `tracks issue handback NUMBER --claim TOKEN --to ready|backlog [--label NAME]` ends the claim when a
+  part has merged and the rest is for somebody else. It needs a merged track for that issue here and
+  none that still works on it.
+- `tracks issue file --title TITLE --body TEXT|@FILE` files an issue, optionally with `--label`,
+  `--milestone` and `--to ready|backlog`. It refuses labels and milestones that do not exist, and a
+  title that an open issue already has.
+- `tracks issue edit NUMBER --edits '[{"from":"- [ ] Import","to":"- [x] Import"}]'` changes the text.
+  Each `from` must be there exactly once.
+- `tracks issue close NUMBER --by NUMBER` or `--reason TEXT` closes an issue as not planned and says
+  why. It refuses while somebody holds a claim.
+
+After an interruption, run the same command again. Each one finds what it already did.
 
 Closing or reopening an issue ends its claims. The token in `GH_TOKEN` needs write access to
 issues. Without `claimants`, repository owners, members and collaborators can claim. List them

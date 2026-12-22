@@ -534,6 +534,12 @@ export class GitHub implements Host {
       return { number: number(m.number), title: string(m.title) };
     });
   }
+  async milestoneNumber(title: string): Promise<number> {
+    const found = (await this.milestones()).find((m) => m.title === title);
+    if (!found)
+      throw new LanesError("github_identity", "The milestone is no longer open");
+    return found.number;
+  }
   async openMilestones(): Promise<string[]> {
     return (await this.milestones()).map((m) => m.title);
   }
@@ -547,12 +553,9 @@ export class GitHub implements Host {
     for (const name of change.remove)
       await this.request(`${issue}/labels/${enc(name)}`, "DELETE");
     if (change.milestone !== undefined) {
-      const found = (await this.milestones()).find(
-        (m) => m.title === change.milestone,
-      );
-      if (!found)
-        throw new LanesError("github_identity", "The milestone is no longer open");
-      await this.request(issue, "PATCH", { milestone: found.number });
+      await this.request(issue, "PATCH", {
+        milestone: await this.milestoneNumber(change.milestone),
+      });
     }
     const now = await this.pullText(n);
     const has = (name: string) =>
