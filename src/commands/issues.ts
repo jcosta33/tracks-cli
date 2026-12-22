@@ -37,7 +37,7 @@ function parseClaim(
   body: string,
   config: TrackerConfig,
 ): { token: string; released: boolean } | undefined {
-  const [first, second, ...rest] = body.split(/\r?\n/);
+  const [first, second, ...rest] = body.trimEnd().split(/\r?\n/);
   const [before, after] = config.claimText.split("{token}") as [string, string];
   const token = first!.slice(before.length, first!.length - after.length);
   if (
@@ -61,10 +61,12 @@ function claimsIn(events: IssueEvent[], config: TrackerConfig): Claim[] {
   });
 }
 // Closing or reopening an issue ends every earlier claim.
-function activeClaims(events: IssueEvent[], config: TrackerConfig): Claim[] {
+function currentClaims(events: IssueEvent[], config: TrackerConfig): Claim[] {
   const boundary = events.findLastIndex((e) => e.kind !== "comment");
-  return claimsIn(events.slice(boundary + 1), config).filter((c) => !c.released);
+  return claimsIn(events.slice(boundary + 1), config);
 }
+const activeClaims = (events: IssueEvent[], config: TrackerConfig) =>
+  currentClaims(events, config).filter((c) => !c.released);
 const describe = (claims: Claim[]) =>
   claims.map((c) => c.url ?? `comment ${c.commentId}`).join(", ");
 const statusOf = (issue: Issue) =>
@@ -103,8 +105,13 @@ function assertClaimable(found: Issue, config: TrackerConfig): void {
       `Issue ${found.id} is ${statusOf(found)}; only open ${config.statuses.ready} issues can be claimed`,
     );
 }
-async function confirmState(tracker: Tracker, id: string, state: WorkState) {
-  await tracker.setState(id, state);
+async function moveTo(
+  tracker: Tracker,
+  id: string,
+  state: WorkState,
+  expected: WorkState,
+) {
+  await tracker.setState(id, state, expected);
   const found = await tracker.read(id);
   if (!found.open || found.state !== state)
     blocked(`Issue ${id} read back as ${statusOf(found)}`);
@@ -137,13 +144,15 @@ async function claimIssue(
       { issue: id, token },
     );
   }
+  const undo = `tracks issue release ${id} --claim ${token}`;
   const assertSole = async () => {
     const claims = activeClaims(await tracker.events(id), config);
     const others = claims.filter((c) => c.token !== token);
     if (others.length)
       blocked(`Issue ${id} was claimed at the same time: ${describe(others)}`);
     if (claims.length !== 1)
-      blocked(
+      throw new LanesError(
+        "CLAIM_LOST",
         `The claim on issue ${id} does not count; check that this account is an allowed claimant and the issue was not closed`,
       );
   };
@@ -156,26 +165,33 @@ async function claimIssue(
     try {
       await tracker.deleteComment(commentId);
     } catch (cleanup) {
-      blocked(
-        `${reason(e)}. Withdrawing claim comment ${commentId} also failed (${reason(cleanup)})`,
+      throw new LanesError(
+        "CLAIM_INCOMPLETE",
+        `${reason(e)}. Withdrawing claim comment ${commentId} also failed (${reason(cleanup)}); undo it with ${undo}`,
         { issue: id, token, commentId },
       );
     }
     throw e;
   }
   try {
-    const active = await confirmState(tracker, id, "active");
+    const active = await moveTo(tracker, id, "active", "ready");
     await assertSole();
     return { action: "claim", issue: active, token, commentId };
   } catch (e) {
+    // Without its claim comment, a release has nothing to end and cannot restore the status.
+    const lost = e instanceof LanesError && e.code === "CLAIM_LOST";
     throw new LanesError(
       "CLAIM_INCOMPLETE",
-      `Claim comment ${commentId} stays on issue ${id}, but the claim was not confirmed (${reason(e)}); undo it with tracks issue release ${id} --claim ${token}`,
+      lost
+        ? `Issue ${id} was moved to ${config.statuses.active}, but its claim no longer counts (${reason(e)}); check the issue and set its status by hand`
+        : `Claim comment ${commentId} stays on issue ${id}, but the claim was not confirmed (${reason(e)}); undo it with ${undo}`,
       { issue: id, token, commentId },
     );
   }
 }
 
+// Release always ends the named claim. The status goes back to ready only when it still says
+// active and nobody else holds the issue, so a release never undoes a later move.
 async function releaseIssue(
   tracker: Tracker,
   config: TrackerConfig,
@@ -184,46 +200,49 @@ async function releaseIssue(
   dryRun: boolean,
 ) {
   const found = await tracker.read(id);
-  if (!found.open) blocked(`Issue ${id} is closed`);
-  if (found.statusName && !found.state)
-    blocked(`Issue ${id} has an unmapped status: ${found.statusName}`);
-  const events = await tracker.events(id);
-  const active = activeClaims(events, config);
-  if (active.length > 1)
-    blocked(`Issue ${id} has several active claims: ${describe(active)}`);
-  let claim = active[0];
-  if (claim && claim.token !== token)
-    blocked(`Issue ${id} is held by another claim: ${describe([claim])}`);
-  if (!claim) {
-    // The comment may already be released with the status write still missing. Finish that.
-    const released = claimsIn(events, config).filter(
-      (c) => c.released && c.token === token,
+  let events = await tracker.events(id);
+  const matches = claimsIn(events, config).filter((c) => c.token === token);
+  if (matches.length !== 1)
+    return blocked(
+      matches.length
+        ? `Issue ${id} has several comments for claim ${token}: ${describe(matches)}`
+        : `Issue ${id} has no claim ${token}`,
     );
-    if (released.length !== 1)
-      return blocked(`Issue ${id} has no active claim ${token}`);
-    if (found.state === "backlog")
-      blocked(`Issue ${id} was released and moved to ${found.statusName}`);
-    claim = released[0]!;
-  }
+  const claim = matches[0]!;
   if (dryRun) return { dryRun: true, action: "release", issue: found, claim };
   if (!claim.released) {
     await tracker.editComment(
       claim.commentId,
       `${fill(config.claimText, token)}\n${fill(config.releaseText, token)}`,
     );
-    const after = await tracker.events(id);
+    events = await tracker.events(id);
     if (
-      activeClaims(after, config).length ||
-      !claimsIn(after, config).some((c) => c.released && c.token === token)
+      !claimsIn(events, config).some(
+        (c) => c.commentId === claim.commentId && c.released,
+      )
     )
-      blocked(`Releasing claim comment ${claim.commentId} was not confirmed`);
+      throw new LanesError(
+        "RELEASE_INCOMPLETE",
+        `Releasing claim comment ${claim.commentId} was not confirmed; run the same release again`,
+        { issue: id, token },
+      );
   }
-  if (found.state === "ready") return { action: "release", issue: found };
+  const current = currentClaims(events, config);
+  // A repeat finishes an interrupted release only while no newer claim has followed it.
+  const owns = claim.released
+    ? current.at(-1)?.commentId === claim.commentId
+    : current.some((c) => c.commentId === claim.commentId);
+  const done = (issue: Issue, statusChanged: boolean) => ({
+    action: "release",
+    issue,
+    statusChanged,
+  });
+  if (!owns || current.some((c) => !c.released))
+    return done(await tracker.read(id), false);
   try {
-    return {
-      action: "release",
-      issue: await confirmState(tracker, id, "ready"),
-    };
+    const now = await tracker.read(id);
+    if (!now.open || now.state !== "active") return done(now, false);
+    return done(await moveTo(tracker, id, "ready", "active"), true);
   } catch (e) {
     throw new LanesError(
       "RELEASE_INCOMPLETE",

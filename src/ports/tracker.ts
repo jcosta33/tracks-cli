@@ -1,4 +1,4 @@
-// The port every issue tracker adapter implements. Workflow rules live in issues.ts;
+// The port every issue tracker adapter implements. Workflow rules live in commands/issues.ts;
 // an adapter only translates between these types and its service.
 export const workStates = ["backlog", "ready", "active", "review"] as const;
 export type WorkState = (typeof workStates)[number];
@@ -30,7 +30,8 @@ export interface Tracker {
   read(id: string): Promise<Issue>;
   // Oldest first, and complete: an adapter refuses instead of returning a partial history.
   events(id: string): Promise<IssueEvent[]>;
-  setState(id: string, state: WorkState): Promise<void>;
+  // Refuses unless the issue is open and in the expected state when the write is made.
+  setState(id: string, state: WorkState, expected: WorkState): Promise<void>;
   comment(id: string, body: string): Promise<{ id: string }>;
   editComment(commentId: string, body: string): Promise<void>;
   deleteComment(commentId: string): Promise<void>;

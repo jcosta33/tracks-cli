@@ -142,8 +142,13 @@ export async function doctor(git: Git, adapters: DoctorAdapters) {
       );
     }
   }
-  if (settings?.tracker && !host && !adapters.trackerAuthenticated(settings))
-    issues.push("GitHub token environment variable is missing");
+  if (settings?.tracker && !host)
+    try {
+      if (!adapters.trackerAuthenticated(settings))
+        issues.push("GitHub token environment variable is missing");
+    } catch (e) {
+      issues.push(e instanceof Error ? e.message : "Tracker unavailable");
+    }
   return {
     ok: issues.length === 0,
     issues,
@@ -152,7 +157,7 @@ export async function doctor(git: Git, adapters: DoctorAdapters) {
     commonDir: git.commonDir,
     actor,
     provider: settings && (host?.name ?? "local"),
-    tracker: settings?.tracker?.provider,
+    ...(settings?.tracker ? { tracker: settings.tracker.provider } : {}),
     policyRef: config?.policyRef,
   };
 }

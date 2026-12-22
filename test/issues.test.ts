@@ -14,6 +14,7 @@ const policy = (extra = "") =>
     "/repo",
   );
 const T1 = "11111111-1111-4111-8111-111111111111";
+const T2 = "22222222-2222-4222-8222-222222222222";
 const claimBody = (token: string) => `Claimed with Tracks (${token}).`;
 const releasedBody = (token: string) =>
   `${claimBody(token)}\nReleased with Tracks (${token}).`;
@@ -135,7 +136,7 @@ test("claim elects one comment and starts the issue; release returns it", async 
     { token: claimed.token, author: "jo" },
   ]);
   await expect(run(hub, "claim")).rejects.toThrow("only open Todo issues");
-  await expect(run(hub, "release", T1)).rejects.toThrow("another claim");
+  await expect(run(hub, "release", T1)).rejects.toThrow("has no claim");
   await run(hub, "release", claimed.token);
   expect(hub.status).toBe("Todo");
   expect(hub.bodies()).toEqual([releasedBody(claimed.token)]);
@@ -197,7 +198,13 @@ test("only eligible authors and exact text count as claims", async () => {
   hub.add(`> ${claimBody(T1)}`);
   hub.add(`${claimBody(T1)}\nthanks`);
   hub.add(claimBody("not-a-token"));
+  hub.add(`${releasedBody(T1)}\nmore`);
+  hub.add(claimBody(T1), "past", "CONTRIBUTOR");
   expect((await run(hub, "show")).claims).toEqual([]);
+  const formatted = fakeGitHub();
+  formatted.add(`${claimBody(T1)}\r\n`, "helper", "COLLABORATOR");
+  formatted.add(releasedBody(T2).replace("\n", "\r\n"));
+  expect((await run(formatted, "show")).claims).toMatchObject([{ token: T1 }]);
   // Naming claimants replaces the association rule, in both directions.
   const extra = 'claimants = ["Stranger"]';
   expect((await run(hub, "show", undefined, { extra })).claims).toHaveLength(1);
@@ -209,7 +216,10 @@ test("only eligible authors and exact text count as claims", async () => {
 test("closing or reopening ends earlier claims", async () => {
   const hub = fakeGitHub();
   hub.add(claimBody(T1));
-  hub.timeline.push({ event: "closed" }, { event: "reopened" });
+  hub.timeline.push({ event: "closed" });
+  expect((await run(hub, "show")).claims).toEqual([]);
+  hub.add(claimBody(T1));
+  hub.timeline.push({ event: "reopened" });
   expect((await run(hub, "show")).claims).toEqual([]);
   await run(hub, "claim");
   expect(hub.status).toBe("In progress");
@@ -249,7 +259,153 @@ test("an interrupted release finishes on a repeat, and a handed-back issue stays
   expect(hub.status).toBe("Todo");
   expect(hub.writes.filter((w) => w === "PATCH")).toHaveLength(1);
   hub.status = "Backlog";
-  await expect(run(hub, "release", T1)).rejects.toThrow("moved to Backlog");
+  expect((await run(hub, "release", T1)).statusChanged).toBe(false);
+  expect(hub.status).toBe("Backlog");
+});
+
+test("release ends the claim but leaves a status someone else chose", async () => {
+  for (const status of ["Backlog", "In review", "Todo", "Done", null]) {
+    const hub = fakeGitHub(status);
+    hub.add(claimBody(T1));
+    expect((await run(hub, "release", T1)).statusChanged).toBe(false);
+    expect(hub.bodies()).toEqual([releasedBody(T1)]);
+    expect(hub.status).toBe(status);
+  }
+  const closed = fakeGitHub("In progress");
+  closed.add(claimBody(T1));
+  closed.timeline.push({ event: "closed" });
+  closed.open = false;
+  expect((await run(closed, "release", T1)).statusChanged).toBe(false);
+  expect(closed.writes).toEqual(["PATCH"]);
+});
+
+test("a claim from before a reopen cannot move the issue", async () => {
+  const hub = fakeGitHub("In progress");
+  hub.add(claimBody(T1));
+  hub.timeline.push({ event: "reopened" });
+  expect((await run(hub, "release", T1)).statusChanged).toBe(false);
+  expect(hub.status).toBe("In progress");
+});
+
+test("the last of several claims returns the issue, in either order", async () => {
+  for (const [first, last] of [[T1, T2], [T2, T1]] as const) {
+    const hub = fakeGitHub("In progress");
+    hub.add(claimBody(T1));
+    hub.add(claimBody(T2));
+    expect((await run(hub, "release", first)).statusChanged).toBe(false);
+    expect((await run(hub, "release", last)).statusChanged).toBe(true);
+    expect(hub.status).toBe("Todo");
+  }
+});
+
+test("repeating an old release does not disturb newer work", async () => {
+  const hub = fakeGitHub("In progress");
+  hub.add(releasedBody(T1));
+  hub.add(releasedBody(T2));
+  expect((await run(hub, "release", T1)).statusChanged).toBe(false);
+  expect(hub.status).toBe("In progress");
+});
+
+test("a release that is not confirmed says so", async () => {
+  const hub = fakeGitHub("In progress");
+  hub.add(claimBody(T1));
+  hub.before = (call) => (call === "PATCH" ? Response.json({}) : undefined);
+  await expect(run(hub, "release", T1)).rejects.toThrow("was not confirmed");
+  expect(hub.status).toBe("In progress");
+  hub.add(claimBody(T1));
+  await expect(run(hub, "release", T1)).rejects.toThrow("several comments");
+});
+
+test("a status changed just before the write is not overwritten", async () => {
+  const hub = fakeGitHub("In progress");
+  hub.add(claimBody(T1));
+  let reads = 0;
+  hub.before = (call) => {
+    if (call === "READ" && ++reads === 3) hub.status = "In review";
+  };
+  await expect(run(hub, "release", T1)).rejects.toThrow("is In review, not In progress");
+  expect(hub.status).toBe("In review");
+  const closing = fakeGitHub();
+  reads = 0;
+  closing.before = (call) => {
+    if (call === "READ" && ++reads === 3) closing.open = false;
+  };
+  await expect(run(closing, "claim")).rejects.toThrow("is closed");
+  expect(closing.writes).toEqual(["POST"]);
+});
+
+test("a failed withdrawal prints the release that finishes it", async () => {
+  const hub = fakeGitHub();
+  hub.before = (call) => {
+    if (call === "POST") hub.add(claimBody(T1), "sam", "MEMBER");
+    if (call === "DELETE") return new Response("no", { status: 502 });
+  };
+  const error: any = await run(hub, "claim").catch((e) => e);
+  expect(error.code).toBe("CLAIM_INCOMPLETE");
+  expect(error.message).toContain(`issue release 7 --claim ${error.details.token}`);
+  hub.before = () => {};
+  await run(hub, "release", error.details.token);
+  expect((await run(hub, "show")).claims).toMatchObject([{ token: T1 }]);
+});
+
+test("the claim is checked again after the status write", async () => {
+  const rival = fakeGitHub();
+  rival.before = (call) => {
+    if (call === "SET") rival.add(claimBody(T1), "sam", "MEMBER");
+  };
+  const contested: any = await run(rival, "claim").catch((e) => e);
+  expect(contested.code).toBe("CLAIM_INCOMPLETE");
+  expect(contested.message).toContain("undo it with");
+  const lost = fakeGitHub();
+  lost.before = (call) => {
+    if (call === "SET") lost.timeline.length = 0;
+  };
+  const gone: any = await run(lost, "claim").catch((e) => e);
+  expect(gone.code).toBe("CLAIM_INCOMPLETE");
+  expect(gone.message).toContain("by hand");
+  expect(gone.message).not.toContain("issue release");
+});
+
+test("a status that does not stick is reported", async () => {
+  const hub = fakeGitHub();
+  let written = false;
+  hub.before = (call) => {
+    if (call === "SET") written = true;
+    else if (written) hub.status = "Backlog";
+  };
+  await expect(run(hub, "claim")).rejects.toThrow("read back as Backlog");
+  const ignored = fakeGitHub();
+  ignored.before = (call) =>
+    call === "SET"
+      ? Response.json({
+          data: {
+            setIssueStatus: {
+              issue: { id: "I7", state: "OPEN", status: statusNode("Todo") },
+            },
+          },
+        })
+      : undefined;
+  await expect(run(ignored, "claim")).rejects.toThrow("did not set the status");
+});
+
+test("a status in the wrong category is refused", async () => {
+  await expect(
+    run(fakeGitHub(), "show", undefined, { extra: '[tracker.statuses]\nready = "In review"\nreview = "Todo"' }),
+  ).rejects.toThrow("in the planned category");
+});
+
+test("reactions while reading do not count as changes, but claim edits do", async () => {
+  const hub = fakeGitHub();
+  hub.add(claimBody(T1));
+  let count = 0;
+  hub.before = (call) => {
+    if (call === "GET") hub.timeline[0]!.reactions = { total_count: ++count };
+  };
+  expect((await run(hub, "show")).claims).toHaveLength(1);
+  hub.before = (call) => {
+    if (call === "GET") hub.timeline[0]!.body = `${claimBody(T1)}${++count}`;
+  };
+  await expect(run(hub, "show")).rejects.toThrow("kept changing");
 });
 
 test("a comment skipped between timeline pages is not missed", async () => {
@@ -285,6 +441,8 @@ test("tracker policy is strict and optional", () => {
   for (const extra of [
     'provider2 = "x"',
     'claimText = "no token"',
+    'claimText = "{token} {token}"',
+    'repository = "acme/.."',
     'claimants = ["a b"]',
     '[tracker.statuses]\nready = "Backlog"',
     '[tracker.statuses]\ndone = "Done"',

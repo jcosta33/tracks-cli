@@ -248,11 +248,14 @@ review = "In review"
 - `tracks issue claim NUMBER` accepts only an open issue in the ready status. It posts a claim
   comment, checks that no other claim is active, and moves the issue to the active status. If two
   agents claim at once, at least one withdraws. Keep the returned `token`.
-- `tracks issue release NUMBER --claim TOKEN` ends that claim and returns the issue to ready.
+- `tracks issue release NUMBER --claim TOKEN` ends that claim. The issue returns to ready only if
+  it is still in the active status and nobody else holds it. `statusChanged` says whether it moved.
 - `tracks issue show NUMBER` prints the status and the active claim.
 
 Closing or reopening an issue ends its claims. The token in `GH_TOKEN` needs write access to
-issues. An App account must be listed in `claimants`, such as `my-app[bot]`. See
+issues. Without `claimants`, repository owners, members and collaborators can claim. List them
+explicitly in an organization, because GitHub can report membership differently to different
+tokens. An App account must always be listed, such as `my-app[bot]`. See
 [adapters](docs/adapters.md) for supporting another tracker and for the Sourdaw port.
 
 ### Ownership and recovery

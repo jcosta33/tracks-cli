@@ -90,7 +90,11 @@ function parseTracker(raw: unknown, repository?: string): TrackerConfig {
   };
   if (data.provider !== "github") bad("Invalid tracker provider");
   const name = line(data, "repository", repository);
-  if (!repositoryName.test(name)) bad("Invalid tracker repository");
+  if (
+    !repositoryName.test(name) ||
+    name.split("/").some((part) => part === "." || part === "..")
+  )
+    bad("Invalid tracker repository");
   const claimants = data.claimants ?? [];
   // App accounts end in [bot].
   if (

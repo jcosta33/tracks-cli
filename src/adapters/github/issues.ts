@@ -121,9 +121,18 @@ export class GitHubIssues implements Tracker {
   async read(id: string): Promise<Issue> {
     return (await this.load(id)).issue;
   }
-  async setState(id: string, state: WorkState): Promise<void> {
+  async setState(
+    id: string,
+    state: WorkState,
+    expected: WorkState,
+  ): Promise<void> {
     const { issue, nodeId, statusIds } = await this.load(id);
     if (!issue.open) throw new LanesError("TRACKER_STATE", `Issue ${id} is closed`);
+    if (issue.state !== expected)
+      throw new LanesError(
+        "TRACKER_STATE",
+        `Issue ${id} is ${issue.statusName ?? "without a status"}, not ${this.config.statuses[expected]}`,
+      );
     const data = await this.graphql(writeMutation, {
       issueId: nodeId,
       statusId: statusIds[state],
@@ -144,13 +153,28 @@ export class GitHubIssues implements Tracker {
     let previous = await this.api.pages(path);
     for (let read = 2; read <= maxTimelineReads; read++) {
       const current = await this.api.pages(path);
-      if (JSON.stringify(current) === JSON.stringify(previous))
+      if (this.identity(current) === this.identity(previous))
         return current.flatMap((entry) => this.event(entry));
       previous = current;
     }
     throw new LanesError(
       "TRACKER_BUSY",
       `Issue ${id} kept changing while its timeline was read`,
+    );
+  }
+  // Reactions and edits to unrelated comments do not affect claims, so they do not count as
+  // a change.
+  private identity(entries: unknown[]): string {
+    return JSON.stringify(
+      entries.map((raw) => {
+        const entry = object(raw, "timeline");
+        const [event] = this.event(raw);
+        return [
+          entry.event,
+          entry.id ?? entry.node_id ?? entry.sha ?? entry.created_at,
+          event?.kind === "comment" && event.eligible ? event.body : null,
+        ];
+      }),
     );
   }
   private event(raw: unknown): IssueEvent[] {
