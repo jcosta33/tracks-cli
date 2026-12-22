@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stats } from "../src/commands/stats";
 import { run } from "../src/core";
+import { heldElsewhere } from "../src/platform/git";
 import type { Step } from "../src/platform/history";
 
 async function repository(
@@ -144,6 +145,17 @@ test("doctor reports what slows down or blocks Git", () =>
     git("worktree", "prune");
   }), 60000);
 
+test("only a command that never started is repeated", () => {
+  const denied = "warning: unable to access '.git/config': Permission denied\r\n";
+  const fatal = "fatal: unknown error occurred while reading the configuration files\r\n";
+  expect(heldElsewhere(["ls-tree"], denied + denied + fatal)).toBe(true);
+  expect(heldElsewhere(["worktree", "add"], `Preparing worktree\n${denied}${fatal}`)).toBe(false);
+  expect(heldElsewhere(["ls-tree"], denied)).toBe(false);
+  expect(heldElsewhere(["worktree", "list", "--porcelain"], "fatal: other")).toBe(true);
+  expect(heldElsewhere(["fetch"], "error: could not lock config file .git/config")).toBe(true);
+  expect(heldElsewhere(["merge"], "fatal: Unable to create 'x/index.lock': File exists.")).toBe(false);
+});
+
 test("many tracks open at once while something else holds Git's configuration", () =>
   repository(async ({ common, as }) => {
     const lock = join(common, "config.lock");
@@ -153,10 +165,12 @@ test("many tracks open at once while something else holds Git's configuration", 
     try {
       const { discoverGit } = await import("../src/platform/git");
       const git = await discoverGit(join(common, ".."));
-      await Promise.all([
+      // All of them end before the folder is removed, so a failure shows its own cause.
+      const ended = await Promise.allSettled([
         git.exec(["config", "--local", "test.key", "value"]),
         ...ids.map((id) => as({ kind: "open", id })),
       ]);
+      expect(ended.flatMap((x) => (x.status === "rejected" ? [x.reason] : []))).toEqual([]);
       expect(await git.exec(["config", "test.key"])).toBe("value");
     } finally {
       clearTimeout(release);

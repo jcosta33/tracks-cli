@@ -118,6 +118,39 @@ function service() {
     } as Record<string, unknown>,
     writes: [] as string[],
     failLabels: false,
+    failProject: false,
+    projects: [
+      { id: "P1", title: "Roadmap", closed: false },
+      { id: "P2", title: "Old", closed: true },
+      { id: "P3", title: "Twice", closed: false },
+      { id: "P4", title: "twice", closed: false },
+      { id: "P5", title: "Launch", closed: false },
+    ],
+    on: [] as string[],
+  };
+  const graphql = ({ query, variables: v }: any) => {
+    if (query.includes("repositoryOwner(")) {
+      expect(v.owner).toBe("acme");
+      expect(query).toContain("minPermissionLevel: WRITE");
+      // Two a page, so that more pages are needed.
+      const from = Number(v.after);
+      return {
+        repositoryOwner: {
+          projectsV2: {
+            nodes: host.projects.slice(from, from + 2),
+            pageInfo: {
+              hasNextPage: from + 2 < host.projects.length,
+              endCursor: String(from + 2),
+            },
+          },
+        },
+      };
+    }
+    if (query.startsWith("query")) return { repository: { pullRequest: { id: "PR" } } };
+    expect(v.contentId).toBe("PR");
+    if (host.failProject) return undefined;
+    if (!host.on.includes(v.projectId)) host.on.push(v.projectId);
+    return { addProjectV2ItemById: { item: { project: { id: v.projectId } } } };
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -127,6 +160,10 @@ function service() {
       const path = decodeURIComponent(url.pathname.replace("/repos/acme/repo", ""));
       const call = `${req.method} ${path}`;
       const input = ["POST", "PATCH"].includes(req.method) ? ((await req.json()) as any) : {};
+      if (call === "POST /graphql") {
+        const data = graphql(input);
+        return Response.json(data ? { data } : { errors: [{ type: "FORBIDDEN", message: "secret" }] });
+      }
       if (req.method !== "GET") host.writes.push(call);
       const repo = { full_name: "acme/repo" };
       const pull = () => ({
@@ -318,6 +355,34 @@ test("without rules nothing new is asked of the host", () =>
     await as(publish({ labels: ["AUDIO"] }));
     expect(host.attached).toEqual(["audio"]);
     await expect(as({ kind: "verify", id: "feature" })).rejects.toThrow("names no checks");
+  }), 120000);
+
+test("a pull request goes on the projects somebody names", () =>
+  scenario("", async ({ host, as, commit, git, bare }) => {
+    await commit("a.txt", "wip");
+    for (const [name, message] of [
+      ["Old", "no open project named Old"],
+      ["Twice", "Several projects"],
+    ] as const)
+      for (const dry of [true, false])
+        await expect(as(publish({ projects: ["roadmap", name] }), dry)).rejects.toThrow(message);
+    expect(git(bare, "for-each-ref", "refs/heads/lanes")).toBe("");
+    const projects = ["roadmap", "Launch", "ROADMAP"];
+    expect(await as(publish({ projects }), true)).toMatchObject({
+      projects: ["Roadmap", "Launch"],
+    });
+    expect(host.on).toEqual([]);
+    host.failProject = true;
+    const error: any = await as(publish({ projects })).catch((e) => e);
+    expect(error).toMatchObject({ code: "PROJECTS_INCOMPLETE" });
+    expect(error.message).toContain("(FORBIDDEN)");
+    expect(error.message).not.toContain("secret");
+    host.failProject = false;
+    host.on = ["P3", "P4", "P1"];
+    await as(publish({ projects }));
+    expect(host.on).toEqual(["P3", "P4", "P1", "P5"]);
+    await as(publish({ projects }));
+    expect(host.on).toHaveLength(4);
   }), 120000);
 
 test("a failing check stops the push and says why", () =>

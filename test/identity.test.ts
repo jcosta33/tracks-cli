@@ -4,8 +4,10 @@ import { spawnSync } from "node:child_process";
 import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { boardFor } from "../src/adapters";
 import { GitHub } from "../src/adapters/github/host";
 import { parseUserConfig, type Identity, type Role } from "../src/platform/user";
+import { parseConfig } from "../src/platform/config";
 import { discoverGit } from "../src/platform/git";
 import { run } from "../src/core";
 
@@ -87,6 +89,31 @@ test("an App identity mints one narrow token for this repository", () =>
         permissions: { contents: "write", pull_requests: "write", checks: "read" },
       },
     ]);
+  }));
+
+test("project boards ask an App operator for their own permissions", () =>
+  temporary(async (dir) => {
+    const server = appServer({
+      issues: "write",
+      organization_projects: "write",
+      pull_requests: "write",
+    });
+    const github = new GitHub("acme/repo", {
+      apiUrl: "http://127.0.0.1:1/",
+      fetcher: server.handle as typeof fetch,
+      as: { identity: app(dir), role: "operator", simulated: true, work: "projects" },
+    });
+    await github.request("anything");
+    expect(server.minted[0].permissions).toEqual({
+      organization_projects: "write",
+      pull_requests: "read",
+    });
+    const config = parseConfig(
+      'version = 1\nbase = "main"\nprovider = "github"\nrepository = "acme/repo"\n',
+      "/repo",
+    );
+    const user = { repository: "acme/repo", identities: { author: app(dir) } } as any;
+    expect(() => boardFor(config, {} as any, user)).toThrow("Configure the operator identity");
   }));
 
 test("an App that is somebody else, or may not do the work, is refused", () =>

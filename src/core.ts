@@ -10,6 +10,7 @@ import { history, remember, type Step } from "./platform/history";
 import { Store, type State } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
 import {
+  boardFor,
   hostFor,
   hostedPolicy,
   trackerFor,
@@ -230,9 +231,10 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
         options,
         userRepository(git.root),
         role,
-        command.kind === "confirm" && !options.dryRun,
+        command.kind === "confirm" && !options.dryRun ? "threads" : undefined,
       ),
       tracker: () => trackerFor(config, options, userRepository(git.root)),
+      board: () => boardFor(config, options, userRepository(git.root)),
       policyDigest,
       policyBranch,
       policy: () => policy(role),
@@ -253,7 +255,8 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
         Object.assign(state.lanes, newest.lanes, { [lane]: own });
       },
       exclusive: (resource, fn) =>
-        store.holding([`shared.${resource}`], fn, 60000),
+        // Creating a checkout of a large repository takes a while, and several can wait in line.
+        store.holding([`shared.${resource}`], fn, resource === "worktrees" ? 600000 : 60000),
     };
     if (id !== undefined && Object.hasOwn(state.lanes, id))
       if (!["status", "checks", "readiness", "recover", "findings", "hold", "resume"].includes(command.kind))

@@ -40,10 +40,18 @@ const permissions: Record<
   },
   operator: { needed: { issues: "write" }, optional: { contents: "read" } },
 };
-// GitHub lets an App resolve a review thread only with write access to contents.
-const resolver = {
-  needed: { pull_requests: "write", contents: "write" },
-  optional: permissions.reviewer.optional,
+// Work that needs other permissions than the rest of its role.
+export type Work = "threads" | "projects";
+const special: Record<Work, (typeof permissions)[Role]> = {
+  // GitHub lets an App resolve a review thread only with write access to contents.
+  threads: {
+    needed: { pull_requests: "write", contents: "write" },
+    optional: permissions.reviewer.optional,
+  },
+  projects: {
+    needed: { organization_projects: "write", pull_requests: "read" },
+    optional: {},
+  },
 };
 const rank = (level: unknown) => ["read", "write", "admin"].indexOf(String(level));
 
@@ -64,7 +72,7 @@ async function mint(
   role: Role,
   repository: string,
   request: Request,
-  resolves: boolean,
+  work?: Work,
 ): Promise<string> {
   let key: KeyObject;
   const pem = readPrivate(identity.privateKeyFile, 0o077);
@@ -79,7 +87,7 @@ async function mint(
     refuse(`The ${role} App is ${slug}[bot], not ${identity.login}`);
   const installation = `app/installations/${identity.installationId}`;
   const granted = field(await request(installation, "GET", jwt), "permissions");
-  const { needed, optional } = resolves ? resolver : permissions[role];
+  const { needed, optional } = work ? special[work] : permissions[role];
   const has = ([name, level]: [string, string]) =>
     rank(field(granted, name)) >= rank(level);
   const missing = Object.entries(needed).filter((p) => !has(p));
@@ -118,7 +126,7 @@ export function credentialFor(
   repository: string,
   request: Request,
   signal?: AbortSignal,
-  resolves = false,
+  work?: Work,
 ): Credential {
   let token: Promise<string> | undefined;
   return {
@@ -126,7 +134,7 @@ export function credentialFor(
     token: () =>
       (token ??=
         identity.kind === "app"
-          ? mint(identity, role, repository, request, resolves)
+          ? mint(identity, role, repository, request, work)
           : commandToken(identity, role, request, signal)),
   };
 }

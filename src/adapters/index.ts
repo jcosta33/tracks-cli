@@ -1,5 +1,6 @@
 import type { Config } from "../platform/config";
 import { roles, type Role, type UserRepository } from "../platform/user";
+import type { Board } from "../ports/board";
 import type { Host } from "../ports/host";
 import type { Tracker } from "../ports/tracker";
 import { LanesError, type Options } from "../runtime";
@@ -10,11 +11,13 @@ import {
   githubScope,
   issueLine,
 } from "./github/host";
+import type { Work } from "./github/credentials";
+import { GitHubProjects } from "./github/board";
 import { GitHubIssues } from "./github/issues";
 
 // The account to act as. Without identities in the user configuration, the environment's token
 // is used for everything.
-function accountFor(user: UserRepository | undefined, role: Role, resolves = false) {
+function accountFor(user: UserRepository | undefined, role: Role, work?: Work) {
   if (!user?.identities) return {};
   const identity = user.identities[role];
   if (!identity)
@@ -22,14 +25,14 @@ function accountFor(user: UserRepository | undefined, role: Role, resolves = fal
       "github_auth",
       `Configure the ${role} identity for ${user.repository}`,
     );
-  return { as: { identity, role, simulated: user.simulated, resolves } };
+  return { as: { identity, role, simulated: user.simulated, work } };
 }
 export function hostFor(
   config: Config,
   options: Options,
   user?: UserRepository,
   role: Role = "author",
-  resolves = false,
+  work?: Work,
 ): Host | undefined {
   if (config.provider !== "github") return undefined;
   const repository = config.repository!;
@@ -40,7 +43,7 @@ export function hostFor(
     (client ??= new GitHub(repository, {
       signal: options.signal,
       rulesetsOnly: config.protectedBy === "rulesets",
-      ...accountFor(user, role, resolves),
+      ...accountFor(user, role, work),
     }));
   return {
     name: "github",
@@ -82,6 +85,23 @@ export function hostFor(
     merge: async (n, head, strategy, expected, message) =>
       github().merge(n, head, strategy, expected, message),
   };
+}
+
+// Projects of a person are out of reach for an App, so this acts as the operator.
+export function boardFor(
+  config: Config,
+  options: Options,
+  user?: UserRepository,
+): Board {
+  if (config.provider !== "github")
+    throw new LanesError("USAGE", "--project needs a provider with project boards");
+  return new GitHubProjects(
+    new GitHub(config.repository!, {
+      signal: options.signal,
+      ...accountFor(user, "operator", "projects"),
+    }),
+    config.repository!,
+  );
 }
 
 export function trackerFor(

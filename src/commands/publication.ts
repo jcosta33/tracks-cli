@@ -1,3 +1,4 @@
+import type { Project } from "../ports/board";
 import type { PullRequestRules } from "../platform/config";
 import type { Lane } from "../platform/state";
 import type { Label, PullText } from "../ports/host";
@@ -13,6 +14,7 @@ export type PublishOptions = {
   model?: string;
   labels?: string[];
   milestone?: string;
+  projects?: string[];
 };
 export type PublishPlan = {
   // Undefined leaves what is there.
@@ -22,6 +24,7 @@ export type PublishPlan = {
   add: string[];
   remove: string[];
   milestone?: string;
+  projects?: Project[];
   notes: string[];
 };
 const refuse = (message: string): never => {
@@ -258,9 +261,12 @@ export async function planPublication(
   for (const from of ["summary", "test"] as const)
     if (given[from] !== undefined && !rules!.sections.some((s) => s.from === from))
       usage(`Policy has no section for --${from}`);
-  const filed = !!given.labels?.length || given.milestone !== undefined;
+  const filed =
+    !!given.labels?.length ||
+    !!given.projects?.length ||
+    given.milestone !== undefined;
   if (!ctx.host) {
-    if (filed) usage("Labels and milestones need a hosted provider");
+    if (filed) usage("Labels, milestones and projects need a hosted provider");
     return plan;
   }
   if (!rules && !filed)
@@ -271,7 +277,35 @@ export async function planPublication(
   if (rules) Object.assign(plan, await planText(ctx, lane, revision, given, current));
   else Object.assign(plan, { title: given.title, body: given.body });
   await planLabels(ctx, lane, given, current, plan);
+  if (given.projects?.length) plan.projects = await planProjects(ctx, given.projects);
   return plan;
+}
+// Finds each named project before anything is written.
+async function planProjects(ctx: Context, names: readonly string[]): Promise<Project[]> {
+  const available = await ctx.board().projects();
+  const chosen = names.map((name) => {
+    const found = available.filter((p) => same(p.title, name));
+    if (found.length === 1) return found[0]!;
+    return usage(
+      found.length
+        ? `Several projects are named ${name}`
+        : `The operator's account can change no open project named ${name}`,
+    );
+  });
+  return [...new Map(chosen.map((p) => [p.id, p])).values()];
+}
+export async function applyProjects(ctx: Context, n: number, plan: PublishPlan) {
+  for (const project of plan.projects ?? [])
+    try {
+      await ctx.board().add(n, project);
+    } catch (error) {
+      if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
+      throw new LanesError(
+        "PROJECTS_INCOMPLETE",
+        `Published, but not on the project ${project.title}: ${error.message}. Publish again with the same options to finish`,
+        { cause: error.code },
+      );
+    }
 }
 export async function applyLabels(ctx: Context, n: number, plan: PublishPlan) {
   if (!plan.add.length && !plan.remove.length && plan.milestone === undefined) return;
@@ -282,7 +316,7 @@ export async function applyLabels(ctx: Context, n: number, plan: PublishPlan) {
     if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
     throw new LanesError(
       "LABELS_INCOMPLETE",
-      `Published, but its labels or milestone are not complete: ${error.message}. Publish again to finish them`,
+      `Published, but its labels or milestone are not complete: ${error.message}. Publish again with the same options to finish them`,
       { cause: error.code },
     );
   }

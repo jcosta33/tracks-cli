@@ -190,6 +190,9 @@ test("hosted result verifies squash and rebase object shapes", async () => {
       tracker: () => {
         throw new Error("no tracker");
       },
+      board: () => {
+        throw new Error("no board");
+      },
       exclusive: <T>(_: string, fn: () => Promise<T>) => fn(),
     };
     const hash = (x: string) => createHash("sha256").update(x).digest("hex");

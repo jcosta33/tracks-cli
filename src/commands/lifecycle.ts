@@ -178,6 +178,9 @@ async function newTrack(
     reviews: [],
   };
 }
+// Git reads every worktree before it adds one, and stops at one that is still being made.
+const changeWorktrees = (ctx: Context, args: string[]) =>
+  ctx.exclusive("worktrees", () => ctx.git.exec(["worktree", ...args]));
 export async function open(ctx: Context, id: string, options: TrackOptions = {}) {
   const lane = await newTrack(ctx, id, options);
   const { branch, owner } = lane;
@@ -208,7 +211,7 @@ export async function open(ctx: Context, id: string, options: TrackOptions = {})
   begin(ctx, { kind: "open", laneId: id, target: lane.target }, (newest) =>
     assertReservable(ctx, newest, lane),
   );
-  await ctx.git.exec(["worktree", "add", "-b", branch, path, lane.target.sha]);
+  await changeWorktrees(ctx, ["add", "-b", branch, path, lane.target.sha]);
   if ((await assertCheckout(ctx, lane, true)) !== lane.target.sha)
     fail("Created checkout has unexpected head");
   await stampCommits(ctx, lane);
@@ -435,7 +438,7 @@ export async function cleanup(
   if (grown) lane.retired = { ...lane.retired!, head };
   begin(ctx, { kind: "cleanup", laneId: id, before: head });
   if (listed)
-    await ctx.git.exec(["worktree", "remove", lane.path]);
+    await changeWorktrees(ctx, ["remove", lane.path]);
   if (
     (await ctx.git.worktrees()).some(
       (w) => resolve(w.path) === resolve(lane.path),
@@ -483,7 +486,7 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
           fail("Reserved branch differs or is checked out");
         if (ctx.options.dryRun)
           return { ...result, dryRun: true, disposition: "attach" };
-        await ctx.git.exec(["worktree", "add", lane.path, lane.branch]);
+        await changeWorktrees(ctx, ["add", lane.path, lane.branch]);
         if ((await assertCheckout(ctx, lane, true)) !== pending.target?.sha)
           fail("Attached checkout differs from reservation");
         await stampCommits(ctx, lane);

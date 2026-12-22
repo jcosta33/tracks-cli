@@ -37,6 +37,7 @@ import {
 } from "./rounds";
 import {
   applyLabels,
+  applyProjects,
   assertPullText,
   planPublication,
   type PublishOptions,
@@ -470,6 +471,7 @@ export async function publish(
       ...revision,
       remote,
       ...(ctx.config.pullRequest ? { plan } : {}),
+      ...(plan.projects ? { projects: plan.projects.map((p) => p.title) } : {}),
       ...(beforePush.length ? { checks: beforePush.map((c) => c.name) } : {}),
       ...(replaced ? { replaced } : {}),
     };
@@ -507,7 +509,10 @@ export async function publish(
   }
   lane.publication = publication;
   complete(ctx, lane);
-  if (publication.number) await applyLabels(ctx, publication.number, plan);
+  if (publication.number) {
+    await applyLabels(ctx, publication.number, plan);
+    await applyProjects(ctx, publication.number, plan);
+  }
   return {
     publication,
     ...(plan.notes.length ? { notes: plan.notes } : {}),
