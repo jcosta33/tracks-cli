@@ -255,7 +255,8 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
         Object.assign(state.lanes, newest.lanes, { [lane]: own });
       },
       exclusive: (resource, fn) =>
-        store.holding([`shared.${resource}`], fn, 60000),
+        // Creating a checkout of a large repository takes a while, and several can wait in line.
+        store.holding([`shared.${resource}`], fn, resource === "worktrees" ? 600000 : 60000),
     };
     if (id !== undefined && Object.hasOwn(state.lanes, id))
       if (!["status", "checks", "readiness", "recover", "findings", "hold", "resume"].includes(command.kind))

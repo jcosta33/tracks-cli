@@ -26,7 +26,7 @@ export type Context = {
   save: (id: string, check?: (newest: State) => void) => void;
   // Runs alone among commands using the same shared resource.
   exclusive: <T>(
-    resource: "base" | "fetch" | "config",
+    resource: "base" | "fetch" | "config" | "worktrees",
     fn: () => Promise<T>,
   ) => Promise<T>;
 };
