@@ -102,6 +102,7 @@ export class Git {
     env?: Record<string, string>,
   ): Promise<string> {
     const r = await this.run(args, cwd, env);
+    if (r.code !== 0) console.error("DIAGNOSE", args, r.code, r.err);
     if (r.code !== 0)
       throw new LanesError(
         "GIT_FAILED",
