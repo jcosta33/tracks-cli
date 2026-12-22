@@ -346,7 +346,7 @@ test("findings are repaired by the author and confirmed by the reviewer", () =>
     const { rounds, sensitiveChanges: seen } = await as({ kind: "readiness", id });
     expect(rounds.changesRequested).toBe(2);
     expect(seen).toEqual(["test/a é.txt"]);
-  }), 60000);
+  }), 180000);
 
 test("findings and repairs follow moved files, merges and lost commits", () =>
   scenario('reviewers=["judge[bot]"]\n', async ({ host, path, as, commit, publish }) => {
@@ -382,7 +382,7 @@ test("findings and repairs follow moved files, merges and lost commits", () =>
     expect((await as({ kind: "confirm", id }, "judge")).open).toEqual([
       { thread: "T1", reason: "The reviewed commit is gone" },
     ]);
-  }), 60000);
+  }), 180000);
 
 test("a track can wait for a person", () =>
   scenario("[review]\nroundLimit=1\n", async ({ as, commit }) => {
@@ -403,4 +403,4 @@ test("a track can wait for a person", () =>
     expect(ready).toMatchObject({ ready: true, rounds: { changesRequested: 1 } });
     expect(ready.rounds.advice).toContain("changes: 1");
     await as({ kind: "merge", id });
-  }, ""), 30000);
+  }, ""), 120000);

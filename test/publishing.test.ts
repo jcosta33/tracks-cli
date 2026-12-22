@@ -67,6 +67,8 @@ async function scenario(
     git(root, "init", "-q", "-b", "main", "repo");
     git(repo, "config", "user.name", "Test");
     git(repo, "config", "user.email", "test@example.test");
+    // Tracks reads the machine's settings and this helper does not, so fix the one that rewrites files.
+    git(repo, "config", "core.autocrlf", "false");
     await writeFile(join(repo, "lanes.toml"), `version=1\nbase="main"\n${provider}${policy}`);
     git(repo, "add", ".");
     git(repo, "commit", "-qm", "policy");
