@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { run } from "../src/core";
 import { parseConfig } from "../src/platform/config";
 import { approve, scenario, signature } from "./hosting";
 
@@ -38,6 +39,15 @@ test("a new track starts from the newest base, or says why not", () =>
     const third = await as({ kind: "open", id: "third" });
     expect(third.target.sha).toBe(tip);
     expect(third.note).toContain("last known one");
+    git(repo, "remote", "set-url", "origin", bare);
+    git(repo, "config", "remote.origin.uploadpack", "sleep 20;");
+    const started = Date.now();
+    const fourth: any = await run(
+      { kind: "open", id: "fourth" },
+      { cwd: repo, actor: "owner", fetchLimitMs: 1500 },
+    );
+    expect(fourth.note).toContain("did not answer in time");
+    expect(Date.now() - started).toBeLessThan(15000);
   }), 120000);
 
 test("a landed result that is not the reviewed change is refused", () =>

@@ -450,7 +450,11 @@ export async function publish(
       (await ctx.host.branchHead(target.ref.replace(/^refs\/heads\//, ""))) !==
       target.sha
     )
-      fail(`Remote base has advanced; run tracks sync ${lane.id}`);
+      fail(
+        lane.parent && target.ref !== ctx.config.base
+          ? `The parent's branch on the host is not its checkout here; publish ${lane.parent} first`
+          : `Remote base has advanced; run tracks sync ${lane.id}`,
+      );
   }
   const pushUrl = await ctx.git.exec(["remote", "get-url", "--push", remote]);
   const priorTip = await remoteTip(ctx, pushUrl, lane.branch, lane.path);

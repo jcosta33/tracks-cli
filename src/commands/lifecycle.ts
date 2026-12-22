@@ -14,6 +14,7 @@ import {
   ensureCommit,
   laneFor,
 } from "./context";
+import { Git } from "../platform/git";
 import { LanesError } from "../runtime";
 import { trackDetails, trackNames } from "./naming";
 import {
@@ -87,9 +88,15 @@ async function fetchBase(ctx: Context, lane: Lane): Promise<void> {
 }
 // A new track starts from the newest base. Without the network it still opens, and says so.
 async function refreshBase(ctx: Context, lane: Lane): Promise<string | undefined> {
+  const { root, commonDir, signal, withoutTokens } = ctx.git;
+  const silent = AbortSignal.timeout(ctx.options.fetchLimitMs ?? 30000);
+  const git = new Git(root, commonDir, signal ? AbortSignal.any([signal, silent]) : silent);
+  git.withoutTokens = withoutTokens;
   try {
-    await fetchBase(ctx, lane);
+    await fetchBase({ ...ctx, git }, lane);
   } catch (error) {
+    if (silent.aborted && !signal?.aborted)
+      error = new LanesError("FETCH_TIMEOUT", "the remote did not answer in time");
     if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
     return `The base could not be fetched, so this track starts from the last known one: ${error.message}`;
   }

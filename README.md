@@ -235,7 +235,7 @@ Tracks records them with the branch and folder, so changing the policy later doe
 tracks. `--issue` only links the track to an issue. Claim the issue with `tracks issue claim`.
 
 A track starts from the newest base on GitHub. When that cannot be fetched, it starts from the last
-known one and the result has a `note`.
+known one and the result has a `note`. A dry run does not fetch.
 
 To take over a checkout that was made another way, run `tracks claim ID --path PATH`. It keeps the
 branch and folder it has. The checkout must be clean and must not be the primary one.
@@ -269,7 +269,8 @@ model = true                       # label with the track's --model
 ```
 
 - With a `title` rule, a new pull request is named after the track's newest commit unless you pass
-  `--title`. Without the rule and `--title` it is named after the branch, and so is a squash commit. Publishing again keeps the title and every section you do not pass.
+  `--title`. Without the rule and `--title` it is named after the branch, and GitHub may give a
+  squash commit that name too. Publishing again keeps the title and every section you do not pass.
 - `--link relates` names the issue without closing it. With an issue section, a closing phrase such
   as `fixes #3` anywhere else is refused, because GitHub would act on it.
 - `--label NAME` (repeatable) and `--milestone TITLE` work without any of these rules. Labels and
