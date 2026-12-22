@@ -32,15 +32,11 @@ leaves the board to GitHub.
 
 These are differences in Tracks' core. More commands alone would not fix them.
 
-1. **Any movement of the base voids an approval.** Tracks binds a review to the base commit and
-   merges only on that commit. Sourdaw's ruleset is non-strict, and its `main` moves many times a
-   day, so a reviewed change would rarely stay mergeable. Policy needs a mode that binds approval
-   to the head and patch and lets GitHub decide mergeability.
-2. **Policy is read from a local branch.** Every worktree can move that ref or change
+1. **Policy is read from a local branch.** Every worktree can move that ref or change
    `lanes.policyRef`. Sourdaw reads its rules from the commit GitHub reports for `main`.
-3. **One identity does everything.** Sourdaw opens and merges as an author App, reviews as a
+2. **One identity does everything.** Sourdaw opens and merges as an author App, reviews as a
    reviewer App and claims issues as a user, each with its own narrow token.
-4. **Branch and folder names are fixed.** Tracks uses one prefix plus the track ID. Sourdaw uses
+3. **Branch and folder names are fixed.** Tracks uses one prefix plus the track ID. Sourdaw uses
    `<type>/<issue>/<slug>` and has many lanes already open, which must be adopted in place.
 
 ## Command map
@@ -77,9 +73,9 @@ Each step ships on its own and leaves the Sourdaw scripts working.
 
 1. Tracker port, GitHub issues adapter, claim and release.
 2. Per-track journals and locks.
-3. Approval that survives base movement, and policy read from the host.
-4. Naming rules, issue binding and adoption of open lanes.
-5. Author, reviewer and operator identities.
+3. Approval that survives base movement.
+4. Naming rules, issue binding, adoption of open lanes, and stacks whose parent landed as a squash.
+5. Author, reviewer and operator identities, and policy read from the host.
 6. Publishing rules, then project rules as commands.
 7. Review bundles, findings, repair and confirmation.
 8. Delivery report, receipt and issue completion.

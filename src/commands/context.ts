@@ -108,16 +108,20 @@ export async function assertCurrent(
 ): Promise<{
   head: string;
   target: Target;
+  // The newest known tip of the target, which differs only when the base may move.
+  tip: string;
 }> {
   const head = await assertCheckout(ctx, lane, true);
   const target = await currentTarget(ctx, lane);
   if (
     target.ref !== lane.target.ref ||
-    target.sha !== lane.target.sha ||
-    !(await ctx.git.isAncestor(target.sha, head))
+    (ctx.config.requireCurrentBase
+      ? target.sha !== lane.target.sha
+      : !(await ctx.git.isAncestor(lane.target.sha, target.sha))) ||
+    !(await ctx.git.isAncestor(lane.target.sha, head))
   )
     fail("Track target is stale or not integrated; sync first");
-  return { head, target };
+  return { head, target: lane.target, tip: target.sha };
 }
 export function assertSettled(lane: Lane): void {
   if (lane.pending)

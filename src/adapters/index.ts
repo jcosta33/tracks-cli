@@ -33,8 +33,8 @@ export function hostFor(config: Config, options: Options): Host | undefined {
     submitReview: async (n, input) => github().submitReview(n, input),
     checks: async (head) => github().checks(head),
     branchHead: async (branch) => github().branchHead(branch),
-    requireProtectedBase: async (branch, strategy) =>
-      github().requireProtectedBase(branch, strategy),
+    requireProtectedBase: async (branch, strategy, currentBase) =>
+      github().requireProtectedBase(branch, strategy, currentBase),
     merge: async (n, head, strategy, expected) =>
       github().merge(n, head, strategy, expected),
   };

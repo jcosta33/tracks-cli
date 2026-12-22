@@ -605,10 +605,11 @@ export class GitHub implements Host {
       ).sha,
     );
   }
-  // Classic branch protection: whether it alone enforces strict, administrator-inclusive required checks,
-  // and whether it requires linear history. A 404 means the branch has no classic protection; any other failure blocks.
+  // Classic branch protection: whether it alone enforces administrator-inclusive required checks, strict
+  // ones when the base must be current, and whether it requires linear history. A 404 means the branch has no classic protection; any other failure blocks.
   private async classicProtection(
     branch: string,
+    currentBase: boolean,
   ): Promise<{ satisfying: boolean; linearHistory: boolean }> {
     let raw: unknown;
     try {
@@ -642,7 +643,7 @@ export class GitHub implements Host {
         : array(checks.checks).map((item) => string(object(item).context));
     return {
       satisfying:
-        checks.strict === true &&
+        (!currentBase || checks.strict === true) &&
         object(p.enforce_admins).enabled === true &&
         contexts.length + required.length > 0,
       linearHistory,
@@ -714,8 +715,9 @@ export class GitHub implements Host {
   async requireProtectedBase(
     branch: string,
     strategy: MergeStrategy,
+    currentBase = true,
   ): Promise<void> {
-    const classic = await this.classicProtection(branch);
+    const classic = await this.classicProtection(branch, currentBase);
     const rules = await this.branchRules(branch);
     const refuse = (message: string): never => {
       throw new LanesError("github_protection", message);
@@ -731,7 +733,7 @@ export class GitHub implements Host {
     if (classic.satisfying) return;
     if (rules.contexts.length === 0)
       refuse(
-        "Base needs an enforced required status check from branch protection (strict, administrators included) or a ruleset",
+        `Base needs an enforced required status check from branch protection (${currentBase ? "strict, " : ""}administrators included) or a ruleset`,
       );
     // A ruleset only counts when it is active and this account cannot bypass it, like administrator enforcement on classic protection.
     const reported: string[] = [];
@@ -752,11 +754,13 @@ export class GitHub implements Host {
     n: number,
     head: string,
     strategy: MergeStrategy,
-    expected: { base: string; baseHead: string },
+    expected: { base: string; baseHead?: string },
   ): Promise<{ sha: string }> {
     number(n);
     sha(head);
-    sha(expected.baseHead);
+    const { baseHead } = expected;
+    if (baseHead !== undefined) sha(baseHead);
+    const moved = (seen: string) => baseHead !== undefined && seen !== baseHead;
     string(expected.base);
     if (!["merge", "squash", "rebase"].includes(strategy))
       throw new LanesError("github_input", "Invalid merge strategy");
@@ -768,7 +772,7 @@ export class GitHub implements Host {
       );
     if (
       p.base !== expected.base ||
-      p.baseHead !== expected.baseHead ||
+      moved(p.baseHead) ||
       p.headRepository.toLowerCase() !== this.repo.toLowerCase()
     ) {
       throw new LanesError(
@@ -776,7 +780,11 @@ export class GitHub implements Host {
         "Pull request base or repository changed",
       );
     }
-    await this.requireProtectedBase(expected.base, strategy);
+    await this.requireProtectedBase(
+      expected.base,
+      strategy,
+      baseHead !== undefined,
+    );
     const current = await this.pull(n);
     if (
       current.state !== "open" ||
@@ -784,9 +792,9 @@ export class GitHub implements Host {
       current.branch !== p.branch ||
       current.head !== head ||
       current.base !== expected.base ||
-      current.baseHead !== expected.baseHead ||
+      moved(current.baseHead) ||
       current.headRepository.toLowerCase() !== this.repo.toLowerCase() ||
-      (await this.branchHead(expected.base)) !== expected.baseHead
+      (baseHead !== undefined && moved(await this.branchHead(expected.base)))
     ) {
       throw new LanesError(
         "github_identity",

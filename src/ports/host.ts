@@ -62,11 +62,18 @@ export interface Host {
   ): Promise<HostedReview>;
   checks(head: string): Promise<HostedCheck[]>;
   branchHead(branch: string): Promise<string>;
-  requireProtectedBase(branch: string, strategy: MergeStrategy): Promise<void>;
+  // Refuses a base that would accept an unchecked merge. With currentBase, the service must also
+  // refuse a branch that is behind, unless its rules cannot express that.
+  requireProtectedBase(
+    branch: string,
+    strategy: MergeStrategy,
+    currentBase: boolean,
+  ): Promise<void>;
   merge(
     n: number,
     head: string,
     strategy: MergeStrategy,
-    expected: { base: string; baseHead: string },
+    // Without baseHead the base may have moved.
+    expected: { base: string; baseHead?: string },
   ): Promise<{ sha: string }>;
 }

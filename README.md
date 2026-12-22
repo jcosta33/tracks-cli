@@ -172,6 +172,7 @@ requiredChecks = ["clean-worktree", "target-current"]
 reviewers = []
 approvals = 1
 requirePublication = false
+requireCurrentBase = true
 strategy = "ff-only"
 cleanup = true
 ```
@@ -224,6 +225,13 @@ cleanup = true
   publish again after new commits. Marking an already-ready PR is a no-op, and
   `--dry-run` previews the change. An interrupted run leaves a pending
   operation that `tracks recover` reconciles.
+- **Choose what a moving base means.** By default an approval and a merge hold only while the base
+  stays where it was reviewed. On a busy branch, set `requireCurrentBase = false` with the `merge`
+  or `squash` strategy. An approval then follows the reviewed commits and patch, and GitHub decides
+  whether the PR still merges cleanly. Tracks verifies that what landed is exactly the reviewed
+  commit merged into the commit it landed on, which needs Git 2.38. Required checks may then have
+  run against an older base, so choose this only when the project accepts that. Classic protection
+  no longer needs strict up-to-date checks.
 - **Simulate hosting in tests.** Set `LANES_GITHUB_API_URL` to an explicit loopback
   HTTP service and use `LANES_GITHUB_TEST_TOKEN`. Tracks keeps real GitHub tokens
   away from loopback.

@@ -19,6 +19,8 @@ export type Config = {
   allowGitHubApprovals: boolean;
   requireResolvedThreads: boolean;
   requirePublication: boolean;
+  // Whether a reviewed change stops being mergeable when its base moves.
+  requireCurrentBase: boolean;
   strategy: "ff-only" | "merge" | "squash" | "rebase";
   cleanup: boolean;
   tracker?: TrackerConfig;
@@ -40,6 +42,7 @@ const keys = new Set([
   "allowGitHubApprovals",
   "requireResolvedThreads",
   "requirePublication",
+  "requireCurrentBase",
   "strategy",
   "cleanup",
   "tracker",
@@ -216,6 +219,10 @@ export function parseConfig(text: string, root: string): Config {
   const requireResolvedThreads = bool("requireResolvedThreads", false);
   if (provider !== "github" && (allowGitHubApprovals || requireResolvedThreads))
     bad("GitHub review options require the github provider");
+  const requireCurrentBase = bool("requireCurrentBase", true);
+  // Without a fixed base, a rebased result cannot be matched to the reviewed commits.
+  if (!requireCurrentBase && !["merge", "squash"].includes(strategy))
+    bad("requireCurrentBase can be off only with the merge or squash strategy");
   const reviewers = list("reviewers");
   if (
     reviewers.some((x) =>
@@ -244,6 +251,7 @@ export function parseConfig(text: string, root: string): Config {
     requireResolvedThreads,
     approvals: num("approvals", 1, 0),
     requirePublication: bool("requirePublication", provider === "github"),
+    requireCurrentBase,
     strategy: strategy as Config["strategy"],
     cleanup: bool("cleanup", true),
     ...(data.tracker === undefined

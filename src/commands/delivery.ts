@@ -125,13 +125,34 @@ export async function verifyHostedResult(
     ]);
   if (!(await ctx.git.isAncestor(result, tip))) return reject();
   const resultTree = await ctx.git.exec(["rev-parse", `${result}^{tree}`]);
-  const headTree = await ctx.git.exec(["rev-parse", `${head}^{tree}`]);
-  if (resultTree !== headTree) return reject();
   const parents = (
     await ctx.git.exec(["rev-list", "--parents", "-n", "1", result])
   )
     .split(" ")
     .slice(1);
+  if (!ctx.config.requireCurrentBase) {
+    // The base may have moved, so the result must be exactly the reviewed head merged into the
+    // commit it landed on, and nothing else.
+    const [landedOn, ...others] = parents;
+    if (
+      !landedOn ||
+      strategy === "rebase" ||
+      others.join() !== (strategy === "merge" ? head : "") ||
+      !(await ctx.git.isAncestor(base, landedOn))
+    )
+      return reject();
+    const merged = await ctx.git.run([
+      "merge-tree",
+      "--write-tree",
+      landedOn,
+      head,
+    ]);
+    if (merged.code !== 0 || merged.out.toString("utf8").trim() !== resultTree)
+      return reject();
+    return;
+  }
+  const headTree = await ctx.git.exec(["rev-parse", `${head}^{tree}`]);
+  if (resultTree !== headTree) return reject();
   if (strategy === "merge") {
     if (parents.length !== 2 || parents[0] !== base || parents[1] !== head)
       return reject();
@@ -177,8 +198,8 @@ async function evidence(
   ctx: Context,
   lane: Lane,
 ): Promise<{ evidence: Evidence; patch: string; patchEncoding?: "base64" }> {
-  const { head, target } = await assertCurrent(ctx, lane);
-  const mergeBase = await ctx.git.exec(["merge-base", target.sha, head]);
+  const { head, target, tip } = await assertCurrent(ctx, lane);
+  const mergeBase = await ctx.git.exec(["merge-base", tip, head]);
   const diff = await ctx.git.run([
     "-c",
     "diff.algorithm=myers",
@@ -202,7 +223,7 @@ async function evidence(
       "lanes-evidence/v1",
       lane.id,
       target.ref,
-      target.sha,
+      ctx.config.requireCurrentBase ? target.sha : null,
       mergeBase,
       head,
       patchDigest,
@@ -231,7 +252,7 @@ function checkPull(
     p.branch !== lane.branch ||
     p.base !== lane.target.ref.replace(/^refs\/heads\//, "") ||
     p.head !== head ||
-    p.baseHead !== base ||
+    (ctx.config.requireCurrentBase && p.baseHead !== base) ||
     !eq(p.headRepository, ctx.config.repository!) ||
     !eq(p.baseRepository, ctx.config.repository!) ||
     (ready && p.draft)
@@ -373,7 +394,7 @@ export async function publish(
   await assertCheckout(ctx, lane, true);
   const { head, target } = await assertCurrent(ctx, lane);
   const remote = await assertRemote(ctx, true);
-  if (ctx.host) {
+  if (ctx.host && ctx.config.requireCurrentBase) {
     if (
       (await ctx.host.branchHead(target.ref.replace(/^refs\/heads\//, ""))) !==
       target.sha
@@ -732,8 +753,12 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
       await gh.requireProtectedBase(
         p.base,
         ctx.config.strategy as MergeStrategy,
+        ctx.config.requireCurrentBase,
       );
-      if ((await gh.branchHead(p.base)) !== ev.base)
+      if (
+        ctx.config.requireCurrentBase &&
+        (await gh.branchHead(p.base)) !== ev.base
+      )
         fail("Remote base has advanced");
       if (report && p.draft) return;
       const current = await currentPull(ctx, lane, ev.head, ev.base, true);
@@ -816,7 +841,10 @@ export async function merge(ctx: Context, id: string) {
         p!.number,
         ev.head,
         ctx.config.strategy as MergeStrategy,
-        { base: p!.base, baseHead: ev.base },
+        {
+          base: p!.base,
+          ...(ctx.config.requireCurrentBase ? { baseHead: ev.base } : {}),
+        },
       )
     ).sha;
     const merged = await gh.pull(p!.number);

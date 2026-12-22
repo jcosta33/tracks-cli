@@ -172,6 +172,12 @@ describe('GitHub base protection', () => {
       expect(err).toMatchObject({ code: 'github_protection' }); expect(String(err.message)).toContain('required status check'); expect(g.calls.puts).toBe(0);
     }
   });
+  test('a base that may move needs enforced checks but not strict ones', async () => {
+    const moving = (g: ReturnType<typeof gated>) => g.gh.merge(4, A, 'squash', { base: 'main' });
+    const classic = (strict: boolean, admins: boolean, contexts = ['ci']) => gated({ required_status_checks: { strict, contexts }, enforce_admins: { enabled: admins } }, []);
+    const loose = classic(false, true); await moving(loose); expect(loose.calls.puts).toBe(1);
+    for (const g of [classic(false, false), classic(false, true, []), gated(notProtected, [])]) { await expect(moving(g)).rejects.toMatchObject({ code: 'github_protection' }); expect(g.calls.puts).toBe(0); }
+  });
   test('reads classic checks[] and requires strict, administrator-inclusive enforcement', async () => {
     const classic = (strict: boolean, admins: boolean, checks: unknown = [{ context: 'ci' }]) => ({ required_status_checks: { strict, checks }, enforce_admins: { enabled: admins } });
     const ok = gated(classic(true, true), []); await ok.merge(); expect(ok.calls.puts).toBe(1);
