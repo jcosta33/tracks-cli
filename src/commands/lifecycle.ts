@@ -34,7 +34,7 @@ function destination(path: string): string {
 }
 async function fetchBase(ctx: Context, lane: Lane): Promise<void> {
   if (
-    ctx.config.provider !== "github" ||
+    !ctx.host ||
     (lane.parent && laneFor(ctx, lane.parent).phase === "active")
   )
     return;
@@ -235,7 +235,7 @@ export async function sync(ctx: Context, id: string) {
       ...result,
       dryRun: true,
       fetchPlanned:
-        ctx.config.provider === "github" &&
+        !!ctx.host &&
         (!lane.parent || laneFor(ctx, lane.parent).phase !== "active"),
       targetSource: "cached",
     };

@@ -1,8 +1,14 @@
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { Git } from "../platform/git";
-import { GitHub } from "../adapters/github/host";
-import { actorFor, configTemplate, loadConfig, parseConfig } from "../platform/config";
+import {
+  actorFor,
+  configTemplate,
+  loadConfig,
+  parseConfig,
+  type Config,
+} from "../platform/config";
+import type { Host } from "../ports/host";
 import { LanesError } from "../runtime";
 import { Store } from "../platform/state";
 import { skill } from "../skill";
@@ -98,7 +104,11 @@ export async function initialize(
   if (options.dryRun) return perform();
   return new Store(git.commonDir, git.signal).locked(async () => perform());
 }
-export async function doctor(git: Git) {
+export type DoctorAdapters = {
+  host(config: Config): Host | undefined;
+  trackerAuthenticated(config: Config): boolean;
+};
+export async function doctor(git: Git, adapters: DoctorAdapters) {
   const issues: string[] = [];
   const version = await git.exec(["--version"]);
   let config;
@@ -115,13 +125,14 @@ export async function doctor(git: Git) {
     if (e instanceof LanesError && e.code === "CANCELLED") throw e;
     issues.push(e instanceof Error ? e.message : "Actor unavailable");
   }
-  if (config?.config.provider === "github") {
-    const remote = config.config.remote;
+  const settings = config?.config;
+  const host = settings && adapters.host(settings);
+  if (host) {
+    const remote = settings.remote;
     const remotes = (await git.exec(["remote"])).split("\n");
     if (!remote || !remotes.includes(remote))
       issues.push("Configured GitHub remote is missing");
     try {
-      const host = new GitHub(config.config.repository!);
       if (!host.authenticated)
         issues.push("GitHub token environment variable is missing");
     } catch (e) {
@@ -131,11 +142,7 @@ export async function doctor(git: Git) {
       );
     }
   }
-  if (
-    config?.config.tracker &&
-    config.config.provider !== "github" &&
-    !new GitHub(config.config.tracker.repository).authenticated
-  )
+  if (settings?.tracker && !host && !adapters.trackerAuthenticated(settings))
     issues.push("GitHub token environment variable is missing");
   return {
     ok: issues.length === 0,
@@ -144,8 +151,8 @@ export async function doctor(git: Git) {
     root: git.root,
     commonDir: git.commonDir,
     actor,
-    provider: config?.config.provider,
-    tracker: config?.config.tracker?.provider,
+    provider: settings && (host?.name ?? "local"),
+    tracker: settings?.tracker?.provider,
     policyRef: config?.policyRef,
   };
 }

@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { Config } from "../platform/config";
-import { GitHub } from "../adapters/github/host";
-import { GitHubIssues } from "../adapters/github/issues";
 import { LanesError, type Options } from "../runtime";
 import type {
   Issue,
@@ -72,20 +70,11 @@ const describe = (claims: Claim[]) =>
 const statusOf = (issue: Issue) =>
   issue.open ? (issue.statusName ?? "no status") : "closed";
 
-export function trackerFor(config: Config, options: Options): Tracker {
-  if (!config.tracker)
-    throw new LanesError("NO_TRACKER", "Configure [tracker] in lanes.toml");
-  return new GitHubIssues(
-    new GitHub(config.tracker.repository, { signal: options.signal }),
-    config.tracker,
-  );
-}
-
 export async function issue(
   command: IssueCommand,
   config: Config,
   options: Options,
-  tracker = trackerFor(config, options),
+  tracker: Tracker,
 ) {
   const settings = config.tracker!;
   if (command.action === "show") {

@@ -1,33 +1,15 @@
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { LanesError, checkCancelled } from "../../runtime";
+import type {
+  Host,
+  HostedCheck,
+  HostedReview,
+  MergeStrategy,
+  Pull,
+  RemoteGit,
+} from "../../ports/host";
 
-export type Pull = {
-  number: number;
-  url: string;
-  branch: string;
-  base: string;
-  head: string;
-  baseHead: string;
-  headRepository: string;
-  baseRepository: string;
-  author: string;
-  state: "open" | "closed";
-  merged: boolean;
-  mergeSha?: string;
-  draft: boolean;
-  nodeId?: string;
-};
-export type HostedReview = {
-  reviewer: string;
-  association: string;
-  head: string;
-  state: string;
-  body: string;
-};
-export type HostedCheck = {
-  name: string;
-  source: "check-run" | "status";
-  state: "pass" | "pending" | "fail";
-};
 type Obj = Record<string, unknown>;
 const object = (v: unknown): Obj => {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -67,7 +49,78 @@ const sha = (v: unknown): string => {
 };
 const enc = (s: string) => encodeURIComponent(s);
 
-export class GitHub {
+export const githubScope = (repository: string): readonly string[] => [
+  repository.toLowerCase(),
+  process.env.LANES_GITHUB_API_URL ?? "https://api.github.com/",
+];
+export async function assertGitHubRemote(
+  repository: string,
+  git: RemoteGit,
+  fetchUrl: string,
+  pushUrl: string,
+): Promise<void> {
+  const refuse = (message: string): never => {
+    throw new LanesError("lane_state", message);
+  };
+  if (
+    isAbsolute(fetchUrl) &&
+    isAbsolute(pushUrl) &&
+    realpathSync(fetchUrl) !== realpathSync(pushUrl)
+  )
+    return refuse("Fetch and push remotes differ");
+  for (const value of [fetchUrl, pushUrl]) {
+    let identity: string | undefined;
+    const scp = /^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/.exec(value);
+    if (scp) identity = scp[1];
+    else {
+      try {
+        const u = new URL(value);
+        if (
+          ((u.protocol === "https:" && !u.username && !u.password) ||
+            (u.protocol === "ssh:" && u.username === "git" && !u.password)) &&
+          u.hostname === "github.com" &&
+          !u.port &&
+          !u.search &&
+          !u.hash
+        )
+          identity = u.pathname.replace(/^\//, "").replace(/\.git$/, "");
+      } catch {}
+    }
+    let simulated = false;
+    try {
+      const u = new URL(process.env.LANES_GITHUB_API_URL ?? "");
+      simulated =
+        u.protocol === "http:" &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname) &&
+        !u.username &&
+        !u.password &&
+        u.pathname === "/" &&
+        !u.search &&
+        !u.hash;
+    } catch {}
+    if (simulated) {
+      if (!isAbsolute(value))
+        return refuse("Simulation requires an absolute local bare remote");
+      const bare = await git.run([
+        "--git-dir",
+        value,
+        "rev-parse",
+        "--is-bare-repository",
+      ]);
+      if (bare.code !== 0 || bare.out.toString().trim() !== "true")
+        return refuse("Simulation requires a local bare remote");
+    } else if (
+      !(
+        identity &&
+        identity.toLowerCase() === repository.toLowerCase()
+      )
+    )
+      return refuse("Remote does not match configured GitHub repository");
+  }
+}
+
+export class GitHub implements Host {
+  readonly name = "github";
   readonly simulated: boolean;
   private readonly api: URL;
   private readonly repo: string;
@@ -130,6 +183,12 @@ export class GitHub {
   }
   get authenticated(): boolean {
     return !!this.token;
+  }
+  get scope(): readonly string[] {
+    return githubScope(this.repo);
+  }
+  assertRemote(git: RemoteGit, fetchUrl: string, pushUrl: string) {
+    return assertGitHubRemote(this.repo, git, fetchUrl, pushUrl);
   }
   get root(): string {
     return `repos/${this.repo.split("/").map(enc).join("/")}`;
@@ -654,7 +713,7 @@ export class GitHub {
   }
   async requireProtectedBase(
     branch: string,
-    strategy: "merge" | "squash" | "rebase",
+    strategy: MergeStrategy,
   ): Promise<void> {
     const classic = await this.classicProtection(branch);
     const rules = await this.branchRules(branch);
@@ -692,7 +751,7 @@ export class GitHub {
   async merge(
     n: number,
     head: string,
-    strategy: "merge" | "squash" | "rebase",
+    strategy: MergeStrategy,
     expected: { base: string; baseHead: string },
   ): Promise<{ sha: string }> {
     number(n);

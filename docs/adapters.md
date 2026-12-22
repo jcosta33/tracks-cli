@@ -9,8 +9,8 @@ habits sits behind an adapter or in committed policy. Sourdaw's setup is the fir
 
 | Seam | What it decides | First adapter | State |
 | --- | --- | --- | --- |
-| Host | Pull requests, reviews, checks, merging | GitHub, plus local Git | Works, but called directly from `delivery.ts` and `context.ts` with `provider` checks. Extract a port when the next host change lands. |
-| Tracker | Issues, their workflow state and claims | GitHub issues with native statuses | [`src/tracker.ts`](../src/tracker.ts) is the port, [`src/github-issues.ts`](../src/github-issues.ts) the adapter. |
+| Host | Pull requests, reviews, checks, merging | GitHub, plus local Git | [`src/ports/host.ts`](../src/ports/host.ts) is the port, [`src/adapters/github/host.ts`](../src/adapters/github/host.ts) the adapter. |
+| Tracker | Issues, their workflow state and claims | GitHub issues with native statuses | [`src/ports/tracker.ts`](../src/ports/tracker.ts) is the port, [`src/adapters/github/issues.ts`](../src/adapters/github/issues.ts) the adapter. |
 | Identity | Which account writes as author, reviewer or operator | GitHub Apps and a user token | Missing. One environment token does everything. |
 | Project rules | Checks and text rules only one project needs | Commands named in policy | Missing. |
 
@@ -21,7 +21,7 @@ It holds no workflow rules, so a second tracker does not need to reimplement cla
 
 Tracks knows four states: `backlog`, `ready`, `active` and `review`. Policy maps each to the
 service's own name. A claim is a comment, so the claim protocol in
-[`src/issues.ts`](../src/issues.ts) works on any tracker with comments and a complete history.
+[`src/commands/issues.ts`](../src/commands/issues.ts) works on any tracker with comments and a complete history.
 
 GitHub [mirrors native issue statuses](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses)
 to the Status field of linked projects with the same owner. Tracks writes the issue status and

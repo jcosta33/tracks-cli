@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { actorFor, loadConfig } from "../platform/config";
-import { GitHub, type Pull } from "../adapters/github/host";
+import type { HostedReview, MergeStrategy, Pull } from "../ports/host";
 import { LanesError } from "../runtime";
 import {
   validSummary,
@@ -26,17 +26,15 @@ const fail = (message: string): never => {
 };
 const hash = (value: string | Buffer) =>
   createHash("sha256").update(value).digest("hex");
-const host = (ctx: Context) =>
-  new GitHub(ctx.config.repository!, { signal: ctx.options.signal });
 const scopeDigest = (ctx: Context) =>
   hash(
     JSON.stringify([
       "lanes-scope/v1",
-      ctx.config.provider,
-      ctx.config.repository?.toLowerCase() ?? null,
-      ctx.config.provider === "github"
-        ? (process.env.LANES_GITHUB_API_URL ?? "https://api.github.com/")
-        : null,
+      ctx.host?.name ?? "local",
+      ...(ctx.host?.scope ?? [
+        ctx.config.repository?.toLowerCase() ?? null,
+        null,
+      ]),
     ]),
   );
 const pushDigest = (ctx: Context, remote: string, url: string) =>
@@ -58,7 +56,6 @@ async function remoteTip(
     return fail("Remote branch result is ambiguous");
   return match[1]!;
 }
-type HostedStrategy = "merge" | "squash" | "rebase";
 async function sourceTrees(
   ctx: Context,
   base: string,
@@ -93,7 +90,7 @@ export async function verifyHostedResult(
   base: string,
   head: string,
   result: string,
-  strategy: HostedStrategy,
+  strategy: MergeStrategy,
   expectedPushDigest: string,
 ): Promise<void> {
   const remote = await assertRemote(ctx, true);
@@ -254,7 +251,7 @@ async function currentPull(
   ready = false,
 ): Promise<Pull> {
   if (!lane.publication?.number) return fail("Publication is missing");
-  const p = await host(ctx).pull(lane.publication.number);
+  const p = await ctx.host!.pull(lane.publication.number);
   checkPull(ctx, lane, p, head, base, ready);
   return p;
 }
@@ -270,7 +267,7 @@ async function checkResults(
     current = false;
   }
   const results: Array<{ name: string; state: string }> = [];
-  if (ctx.config.provider === "local") {
+  if (!ctx.host) {
     const names = new Set([
       "clean-worktree",
       "target-current",
@@ -291,7 +288,7 @@ async function checkResults(
               : "missing",
       });
   } else {
-    const all = await host(ctx).checks(head);
+    const all = await ctx.host.checks(head);
     const names = new Set([
       ...all.map((c) => c.name),
       ...ctx.config.requiredChecks,
@@ -317,7 +314,7 @@ async function reviewResults(
   ev: Evidence,
   p?: Pull,
 ): Promise<{ approvals: number; blocked: boolean }> {
-  if (ctx.config.provider === "local") {
+  if (!ctx.host) {
     const eligible = lane.reviews.filter(
       (r) =>
         r.signature === ev.signature &&
@@ -331,11 +328,8 @@ async function reviewResults(
     };
   }
   if (!p) return fail("Publication is missing");
-  const latest = new Map<
-    string,
-    Awaited<ReturnType<GitHub["reviews"]>>[number]
-  >();
-  for (const r of await host(ctx).reviews(p.number))
+  const latest = new Map<string, HostedReview>();
+  for (const r of await ctx.host.reviews(p.number))
     if (
       ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(
         r.state.toUpperCase(),
@@ -379,10 +373,9 @@ export async function publish(
   await assertCheckout(ctx, lane, true);
   const { head, target } = await assertCurrent(ctx, lane);
   const remote = await assertRemote(ctx, true);
-  if (ctx.config.provider === "github") {
-    const gh = host(ctx);
+  if (ctx.host) {
     if (
-      (await gh.branchHead(target.ref.replace(/^refs\/heads\//, ""))) !==
+      (await ctx.host.branchHead(target.ref.replace(/^refs\/heads\//, ""))) !==
       target.sha
     )
       fail("Remote base has advanced");
@@ -408,8 +401,8 @@ export async function publish(
   if ((await remoteTip(ctx, pushUrl, lane)) !== head)
     fail("Published branch could not be verified");
   let publication: Lane["publication"] = { head, base: target.sha };
-  if (ctx.config.provider === "github") {
-    const p = await host(ctx).publish({
+  if (ctx.host) {
+    const p = await ctx.host.publish({
       branch: lane.branch,
       base: target.ref.replace(/^refs\/heads\//, ""),
       head,
@@ -428,8 +421,8 @@ export async function ready(ctx: Context, id: string) {
   const lane = laneFor(ctx, id);
   if (lane.phase !== "active") fail("Track is not active");
   await assertOwner(ctx, lane);
-  if (ctx.config.provider !== "github")
-    fail("Only GitHub tracks have draft pull requests");
+  const gh = ctx.host;
+  if (!gh) return fail("Only GitHub tracks have draft pull requests");
   const { head, target } = await assertCurrent(ctx, lane);
   const publication = lane.publication;
   if (
@@ -438,7 +431,6 @@ export async function ready(ctx: Context, id: string) {
     publication.base !== target.sha
   )
     return fail("Current publication required; publish first");
-  const gh = host(ctx);
   const p = await gh.pull(publication.number);
   checkPull(ctx, lane, p, head, target.sha);
   if (!p.draft) return { publication, draft: false, changed: false };
@@ -503,7 +495,8 @@ export async function review(
     fail("Review signature is missing or stale");
   const actor = await actorFor(ctx.git, ctx.options.actor);
   if (eq(actor, lane.owner)) fail("Owner cannot review own track");
-  if (ctx.config.provider === "local") {
+  const gh = ctx.host;
+  if (!gh) {
     if (
       ctx.config.reviewers.length &&
       !ctx.config.reviewers.some((x) => eq(x, actor))
@@ -521,8 +514,7 @@ export async function review(
     ctx.save();
     return { reviewer: actor, verdict: input.verdict, ...prepared.evidence };
   }
-  const gh = host(ctx),
-    p = await currentPull(
+  const p = await currentPull(
       ctx,
       lane,
       prepared.evidence.head,
@@ -561,7 +553,7 @@ export async function review(
     operationId,
     scopeDigest: scopeDigest(ctx),
   });
-  let result: Awaited<ReturnType<GitHub["submitReview"]>>;
+  let result: HostedReview;
   try {
     result = await gh.submitReview(p.number, {
       head: prepared.evidence.head,
@@ -628,8 +620,7 @@ export async function readiness(ctx: Context, id: string) {
   }
   return {
     ready: report.blockers.length === 0,
-    identity:
-      ctx.config.provider === "github" ? "github-account" : "local-label",
+    identity: ctx.host ? `${ctx.host.name}-account` : "local-label",
     approvalBinding: ctx.config.allowGitHubApprovals
       ? "signature-or-head"
       : "signature",
@@ -665,7 +656,7 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   if (report) report.evidence = ev;
   const descendants = activeDescendants(ctx, lane.id).length > 0;
   let p: Pull | undefined;
-  if (ctx.config.provider === "github") {
+  if (ctx.host) {
     p = await inspect(() => currentPull(ctx, lane, ev.head, ev.base));
     if (p?.draft) block("Pull request is still a draft");
   } else if (
@@ -684,15 +675,14 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
       block("Required current approvals are missing");
     if (pull && ctx.config.requireResolvedThreads) {
       const count = await inspect(() =>
-        host(ctx).unresolvedThreads(pull.number),
+        ctx.host!.unresolvedThreads(pull.number),
       );
       if (report) report.unresolvedThreads = count;
       if (count) block(`Unresolved review threads: ${count}`);
     }
     return reviews;
   };
-  const reviews =
-    p || ctx.config.provider === "local" ? await verifyReviews(p) : undefined;
+  const reviews = p || !ctx.host ? await verifyReviews(p) : undefined;
   const checked = await inspect(() => checkResults(ctx, lane));
   if (report) report.checks = checked?.results;
   if (
@@ -710,16 +700,16 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
       );
     block("Required checks are not passing");
   }
-  if (ctx.config.provider === "local" && ctx.config.strategy !== "ff-only")
+  if (!ctx.host && ctx.config.strategy !== "ff-only")
     block("Local merge supports ff-only");
   if (
-    ctx.config.provider === "github" &&
+    ctx.host &&
     (ctx.config.strategy === "ff-only" ||
       (descendants && ctx.config.strategy !== "merge"))
   )
     block("Configured strategy cannot preserve active descendants");
   let hostedPushDigest: string | undefined;
-  if (ctx.config.provider === "github") {
+  if (ctx.host) {
     if (ctx.config.strategy === "rebase")
       await sourceTrees(ctx, ev.base, ev.head);
     const remote = await assertRemote(ctx, true);
@@ -737,12 +727,12 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
       policy.policyDigest !== ctx.policyDigest
     )
       fail("Revision or trusted policy changed during merge checks");
-    if (ctx.config.provider === "github") {
+    const gh = ctx.host;
+    if (gh) {
       if (!p) return;
-      const gh = host(ctx);
       await gh.requireProtectedBase(
         p.base,
-        ctx.config.strategy as HostedStrategy,
+        ctx.config.strategy as MergeStrategy,
       );
       if ((await gh.branchHead(p.base)) !== ev.base)
         fail("Remote base has advanced");
@@ -805,20 +795,19 @@ export async function merge(ctx: Context, id: string) {
     operationId: randomUUID(),
     scopeDigest: scopeDigest(ctx),
     pushDigest: hostedPushDigest,
-    mergeStrategy:
-      ctx.config.provider === "github"
-        ? (ctx.config.strategy as HostedStrategy)
-        : undefined,
+    mergeStrategy: ctx.host
+      ? (ctx.config.strategy as MergeStrategy)
+      : undefined,
   });
   await preflight();
   let result: string;
-  if (ctx.config.provider === "github") {
-    const gh = host(ctx);
+  const gh = ctx.host;
+  if (gh) {
     result = (
       await gh.merge(
         p!.number,
         ev.head,
-        ctx.config.strategy as "merge" | "squash" | "rebase",
+        ctx.config.strategy as MergeStrategy,
         { base: p!.base, baseHead: ev.base },
       )
     ).sha;
@@ -840,7 +829,7 @@ export async function merge(ctx: Context, id: string) {
       ev.base,
       ev.head,
       result,
-      ctx.config.strategy as HostedStrategy,
+      ctx.config.strategy as MergeStrategy,
       hostedPushDigest!,
     );
   } else {
@@ -871,14 +860,14 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
     const actor = await actorFor(ctx.git, ctx.options.actor);
     if (
       !eq(actor, lane.owner) &&
-      (ctx.config.provider !== "github" ||
-        !eq(await host(ctx).authenticatedActor(), pending.receipt.reviewer))
+      (!ctx.host ||
+        !eq(await ctx.host.authenticatedActor(), pending.receipt.reviewer))
     )
       fail("Only owner or authenticated reviewer may recover review");
   } else await assertOwner(ctx, lane);
   if (ctx.options.dryRun)
     return { dryRun: true, kind: pending.kind, id: lane.id };
-  const gh = ctx.config.provider === "github" ? host(ctx) : undefined;
+  const gh = ctx.host;
   if (pending.kind === "publish" && pending.before && pending.target) {
     const remote = await assertRemote(ctx, true);
     const pushUrl = await ctx.git.exec(["remote", "get-url", "--push", remote]);

@@ -3,6 +3,7 @@ import { loadConfig } from "./platform/config";
 import { initialize, doctor } from "./commands/bootstrap";
 import { Store } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
+import { hostFor, trackerFor, trackerAuthenticated } from "./adapters";
 import { status, open, claim, sync, cleanup, recoverLocal } from "./commands/lifecycle";
 import {
   publish,
@@ -70,17 +71,32 @@ async function runCommand(command: Command, options: Options) {
       skipSkill: command.skipSkill,
       dryRun: options.dryRun,
     });
-  if (command.kind === "doctor") return doctor(git);
+  if (command.kind === "doctor")
+    return doctor(git, {
+      host: (config) => hostFor(config, options),
+      trackerAuthenticated,
+    });
   // Issue claims live on the tracker, so a pending track operation never blocks them.
-  if (command.kind === "issue")
-    return issue(command, (await loadConfig(git)).config, options);
+  if (command.kind === "issue") {
+    const { config } = await loadConfig(git);
+    return issue(command, config, options, trackerFor(config, options));
+  }
   const store = new Store(git.commonDir, options.signal);
   const execute = async (
     state: ReturnType<Store["read"]>,
     save: () => void,
   ) => {
     const { config, policyDigest } = await loadConfig(git);
-    const ctx: Context = { git, config, policyDigest, options, state, save };
+    const host = hostFor(config, options);
+    const ctx: Context = {
+      git,
+      config,
+      host,
+      policyDigest,
+      options,
+      state,
+      save,
+    };
     if (
       state.pending &&
       !["status", "checks", "readiness", "recover"].includes(command.kind)

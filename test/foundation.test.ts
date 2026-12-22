@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { discoverGit } from "../src/platform/git";
 import { initialize, doctor } from "../src/commands/bootstrap";
 import { loadConfig } from "../src/platform/config";
+import { hostFor, trackerAuthenticated } from "../src/adapters";
 import { skill } from "../src/skill";
 import { Store } from "../src/platform/state";
 async function repo() {
@@ -161,7 +162,12 @@ test("doctor reports local GitHub prerequisites and propagates cancellation", as
     );
     git("add", "lanes.toml");
     git("commit", "-m", "policy");
-    const result = await doctor(g);
+    const adapters = {
+      host: (config: Parameters<typeof hostFor>[0]) =>
+        hostFor(config, { cwd: dir }),
+      trackerAuthenticated,
+    };
+    const result = await doctor(g, adapters);
     expect(result.issues).toContain("Configured GitHub remote is missing");
     expect(result.issues).toContain(
       "GitHub token environment variable is missing",
@@ -170,7 +176,7 @@ test("doctor reports local GitHub prerequisites and propagates cancellation", as
     controller.abort();
     const cancelled = await discoverGit(dir);
     Object.defineProperty(cancelled, "signal", { value: controller.signal });
-    await expect(doctor(cancelled)).rejects.toMatchObject({
+    await expect(doctor(cancelled, adapters)).rejects.toMatchObject({
       code: "CANCELLED",
     });
   } finally {

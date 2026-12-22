@@ -1,12 +1,14 @@
 import { realpathSync, existsSync } from "node:fs";
-import { resolve, isAbsolute } from "node:path";
+import { resolve } from "node:path";
 import { Git } from "../platform/git";
 import { Config, actorFor } from "../platform/config";
 import { Lane, Pending, State, Target } from "../platform/state";
 import { LanesError, Options } from "../runtime";
+import type { Host } from "../ports/host";
 export type Context = {
   git: Git;
   config: Config;
+  host?: Host;
   policyDigest: string;
   options: Options;
   state: State;
@@ -73,7 +75,7 @@ export async function currentTarget(ctx: Context, lane: Lane): Promise<Target> {
   }
   const ref = ctx.config.base;
   let revision = `refs/heads/${ref}`;
-  if (ctx.config.provider === "github" && ctx.config.remote) {
+  if (ctx.host && ctx.config.remote) {
     const remoteRef = `refs/remotes/${ctx.config.remote}/${ref}`;
     const remoteCheck = await ctx.git.run([
       "show-ref",
@@ -161,63 +163,8 @@ export async function assertRemote(
     pushUrls.length !== 1
   )
     return fail("Remote must have exactly one effective fetch and push URL");
-  if (ctx.config.provider === "github") {
-    if (
-      isAbsolute(fetchUrls[0]!) &&
-      isAbsolute(pushUrls[0]!) &&
-      realpathSync(fetchUrls[0]!) !== realpathSync(pushUrls[0]!)
-    )
-      return fail("Fetch and push remotes differ");
-    for (const value of [fetchUrls[0]!, pushUrls[0]!]) {
-      let identity: string | undefined;
-      const scp = /^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/.exec(value);
-      if (scp) identity = scp[1];
-      else {
-        try {
-          const u = new URL(value);
-          if (
-            ((u.protocol === "https:" && !u.username && !u.password) ||
-              (u.protocol === "ssh:" && u.username === "git" && !u.password)) &&
-            u.hostname === "github.com" &&
-            !u.port &&
-            !u.search &&
-            !u.hash
-          )
-            identity = u.pathname.replace(/^\//, "").replace(/\.git$/, "");
-        } catch {}
-      }
-      let simulated = false;
-      try {
-        const u = new URL(process.env.LANES_GITHUB_API_URL ?? "");
-        simulated =
-          u.protocol === "http:" &&
-          ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname) &&
-          !u.username &&
-          !u.password &&
-          u.pathname === "/" &&
-          !u.search &&
-          !u.hash;
-      } catch {}
-      if (simulated) {
-        if (!isAbsolute(value))
-          return fail("Simulation requires an absolute local bare remote");
-        const bare = await ctx.git.run([
-          "--git-dir",
-          value,
-          "rev-parse",
-          "--is-bare-repository",
-        ]);
-        if (bare.code !== 0 || bare.out.toString().trim() !== "true")
-          return fail("Simulation requires a local bare remote");
-      } else if (
-        !(
-          identity &&
-          identity.toLowerCase() === ctx.config.repository?.toLowerCase()
-        )
-      )
-        return fail("Remote does not match configured GitHub repository");
-    }
-  }
+  if (ctx.host)
+    await ctx.host.assertRemote(ctx.git, fetchUrls[0]!, pushUrls[0]!);
   void forPush;
   return remote;
 }

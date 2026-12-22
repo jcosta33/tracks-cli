@@ -1,0 +1,72 @@
+export type Pull = {
+  number: number;
+  url: string;
+  branch: string;
+  base: string;
+  head: string;
+  baseHead: string;
+  headRepository: string;
+  baseRepository: string;
+  author: string;
+  state: "open" | "closed";
+  merged: boolean;
+  mergeSha?: string;
+  draft: boolean;
+  nodeId?: string;
+};
+export type HostedReview = {
+  reviewer: string;
+  association: string;
+  head: string;
+  state: string;
+  body: string;
+};
+export type HostedCheck = {
+  name: string;
+  source: "check-run" | "status";
+  state: "pass" | "pending" | "fail";
+};
+export type MergeStrategy = "merge" | "squash" | "rebase";
+export type RemoteGit = {
+  run(args: readonly string[]): Promise<{ code: number | null; out: Buffer }>;
+};
+
+export interface Host {
+  readonly name: string;
+  readonly authenticated: boolean;
+  // The host's part of the delivery scope digest stored in journals.
+  readonly scope: readonly string[];
+  // Refuses remote URLs that do not name the configured repository.
+  assertRemote(git: RemoteGit, fetchUrl: string, pushUrl: string): Promise<void>;
+  pull(n: number): Promise<Pull>;
+  findPull(branch: string): Promise<Pull | undefined>;
+  publish(input: {
+    branch: string;
+    base: string;
+    head: string;
+    title?: string;
+    body?: string;
+    number?: number;
+  }): Promise<Pull>;
+  markReady(n: number, head: string): Promise<{ pull: Pull; changed: boolean }>;
+  authenticatedActor(): Promise<string>;
+  unresolvedThreads(n: number): Promise<number>;
+  reviews(n: number): Promise<HostedReview[]>;
+  submitReview(
+    n: number,
+    input: {
+      head: string;
+      verdict: "approve" | "request-changes";
+      body: string;
+    },
+  ): Promise<HostedReview>;
+  checks(head: string): Promise<HostedCheck[]>;
+  branchHead(branch: string): Promise<string>;
+  requireProtectedBase(branch: string, strategy: MergeStrategy): Promise<void>;
+  merge(
+    n: number,
+    head: string,
+    strategy: MergeStrategy,
+    expected: { base: string; baseHead: string },
+  ): Promise<{ sha: string }>;
+}
