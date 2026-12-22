@@ -699,7 +699,10 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
     if (ctx.config.provider === "github") {
       if (!p) return;
       const gh = host(ctx);
-      await gh.requireStrictBase(p.base);
+      await gh.requireProtectedBase(
+        p.base,
+        ctx.config.strategy as HostedStrategy,
+      );
       if ((await gh.branchHead(p.base)) !== ev.base)
         fail("Remote base has advanced");
       if (report && p.draft) return;

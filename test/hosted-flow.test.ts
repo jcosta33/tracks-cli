@@ -7,15 +7,28 @@ import { spawnSync } from "node:child_process";
 import { run } from "../src/core";
 
 // The only network endpoint is this loopback server; the Git remote is a local bare repo.
-for (const optIn of [false, true]) {
+type Protection =
+  | "classic"
+  | "ruleset"
+  | "both"
+  | "none"
+  | "unreadable"
+  | "bypassable";
+for (const [optIn, protection] of [
+  [false, "classic"],
+  [true, "classic"],
+  [false, "ruleset"],
+  [true, "both"],
+] as const) {
+  // Windows CI measures 40-60 s per flow (main: 40 s before the protection steps); 120 s keeps headroom.
   test(
-    `hosted recovery, approval binding and thread policy (opt-in ${optIn})`,
-    () => hostedFlow(optIn),
-    60000,
+    `hosted recovery, approval binding and thread policy (opt-in ${optIn}, ${protection} protection)`,
+    () => hostedFlow(optIn, protection),
+    120000,
   );
 }
 
-async function hostedFlow(optIn: boolean) {
+async function hostedFlow(optIn: boolean, initialProtection: Protection) {
   const root = await mkdtemp(join(tmpdir(), "lanes-hosted-"));
   const repo = join(root, "repo"),
     bare = join(root, "origin.git");
@@ -48,7 +61,9 @@ async function hostedFlow(optIn: boolean) {
   let resolved = true;
   let creates = 0,
     merges = 0;
+  let protection = initialProtection;
   const reviews: Array<Record<string, unknown>> = [];
+  const prefix = "/repos/acme/repo";
   const requests: Array<{ method: string; path: string }> = [];
   const pull = () => ({
     number: 1,
@@ -92,15 +107,49 @@ async function hostedFlow(optIn: boolean) {
           },
         });
       }
-      const prefix = "/repos/acme/repo";
       if (path === "/user" && req.method === "GET")
         return json({ login: "reviewer" });
       if (path === `${prefix}/branches/main` && req.method === "GET")
         return json({ commit: { sha: base } });
       if (path === `${prefix}/branches/main/protection` && req.method === "GET")
+        return protection === "classic" ||
+          protection === "both" ||
+          protection === "unreadable"
+          ? json({
+              required_status_checks: { strict: true, contexts: ["CI Build"] },
+              enforce_admins: { enabled: true },
+            })
+          : json({ message: "Branch not protected" }, 404);
+      if (path === `${prefix}/rules/branches/main` && req.method === "GET") {
+        if (protection === "unreadable")
+          return json({ message: "unavailable" }, 500);
+        return json(
+          protection === "ruleset" ||
+            protection === "both" ||
+            protection === "bypassable"
+            ? [
+                {
+                  type: "required_status_checks",
+                  ruleset_source_type: "Repository",
+                  ruleset_id: 7,
+                  parameters: {
+                    strict_required_status_checks_policy: false,
+                    required_status_checks: [{ context: "CI Build" }],
+                  },
+                },
+                {
+                  type: "pull_request",
+                  parameters: { allowed_merge_methods: ["merge"] },
+                },
+              ]
+            : [],
+        );
+      }
+      if (path === `${prefix}/rulesets/7` && req.method === "GET")
         return json({
-          required_status_checks: { strict: true, contexts: ["CI Build"] },
-          enforce_admins: { enabled: true },
+          enforcement: "active",
+          current_user_can_bypass:
+            protection === "bypassable" ? "always" : "never",
         });
       if (path === `${prefix}/pulls` && req.method === "GET")
         return json(creates ? [pull()] : []);
@@ -324,6 +373,26 @@ async function hostedFlow(optIn: boolean) {
       reviewer,
     );
     expect(reviews.at(-1)?.body).toContain('"checks":"Local suite"');
+    expect((await readiness()).ready).toBe(true);
+    // Without an enforced required check, or with unreadable protection, nothing merges.
+    for (const [mode, blocker] of [
+      ["none", "required status check"],
+      ["unreadable", "HTTP 500"],
+      ["bypassable", "bypass"],
+    ] as const) {
+      protection = mode;
+      const refused = await readiness();
+      expect(refused.ready).toBe(false);
+      expect(refused.blockers.some((b) => b.includes(blocker))).toBe(true);
+      await expect(
+        run({ kind: "merge", id: "feature" }, owner),
+      ).rejects.toThrow(blocker);
+      expect(merges).toBe(0);
+      expect(requests.some((r) => r.path === `${prefix}/pulls/1/merge`)).toBe(
+        false,
+      );
+    }
+    protection = initialProtection;
     expect((await readiness()).ready).toBe(true);
     await expect(run({ kind: "merge", id: "feature" }, owner)).rejects.toThrow(
       "HTTP 500",
