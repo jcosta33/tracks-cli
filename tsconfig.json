@@ -6,14 +6,11 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,
-    "jsx": "react-jsx",
     "types": [
       "bun"
     ]
   },
   "include": [
-    "experiments/**/*.ts",
-    "experiments/**/*.tsx",
     "src/**/*.ts",
     "src/**/*.tsx",
     "scripts/**/*.ts",
