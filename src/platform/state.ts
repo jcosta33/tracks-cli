@@ -41,7 +41,9 @@ export type Receipt = {
   verdict: "approve" | "request-changes";
   signature: string;
 };
-export type Lane = {
+// What a track is for. Commands record these once and use the recorded values from then on.
+export type TrackDetails = { type?: string; issue?: string; model?: string };
+export type Lane = TrackDetails & {
   id: string;
   branch: string;
   path: string;
@@ -50,7 +52,8 @@ export type Lane = {
   target: Target;
   phase: "active" | "merged" | "cleaned";
   publication?: Publication;
-  merged?: { head: string; result: string };
+  // onto is the base commit the result landed on. Tracks merged by older versions lack it.
+  merged?: { head: string; result: string; onto?: string };
   reviews: Receipt[];
   // The unfinished operation on this track, written before its first outside effect.
   pending?: Pending;
@@ -173,13 +176,15 @@ function decode(raw: string): State {
         !Array.isArray(l.reviews)
       )
         throw 0;
-      if (l.parent !== undefined && typeof l.parent !== "string") throw 0;
+      for (const key of ["parent", "type", "issue", "model"])
+        if (l[key] !== undefined && typeof l[key] !== "string") throw 0;
       if (l.publication !== undefined && !publication(l.publication)) throw 0;
       if (
         l.merged !== undefined &&
         (!object(l.merged) ||
           typeof l.merged.head !== "string" ||
-          typeof l.merged.result !== "string")
+          typeof l.merged.result !== "string" ||
+          (l.merged.onto !== undefined && typeof l.merged.onto !== "string"))
       )
         throw 0;
       if (!l.reviews.every(receipt)) throw 0;

@@ -13,6 +13,8 @@ async function scenario(
   policy: string,
   body: (h: {
     host: { extra: boolean; interrupt: boolean; refuse: boolean };
+    repo: string;
+    git: (cwd: string, ...args: string[]) => string;
     path: string;
     commit: (cwd: string, file: string, text?: string) => Promise<string>;
     // Another change lands on the base, and the local tracking ref learns of it.
@@ -165,6 +167,8 @@ async function scenario(
     await as({ kind: "ready", id: "feature" });
     await body({
       host,
+      repo,
+      git,
       path,
       commit,
       as,
@@ -226,6 +230,55 @@ test("a landed result that is not the reviewed change is refused", () =>
       code: "MERGE_RESULT_MISMATCH",
     });
     expect((await as({ kind: "status" })).pending).toHaveLength(1);
+  }), 120000);
+
+for (const [strategy, policy] of [
+  ["squash", "requireCurrentBase=false\n"],
+  ["squash", ""],
+  ["merge", "requireCurrentBase=false\n"],
+] as const)
+  test(`a child continues after its parent lands (${strategy}, ${policy || "current base"})`, () =>
+    scenario(strategy, policy, async (h) => {
+      const { as, git, commit, moveBase, path } = h;
+      const child = (await as({ kind: "open", id: "child", parent: "feature" })).path;
+      // Both tracks edit the same line, which a plain merge of the squash would report as a conflict.
+      await commit(child, "feature.txt", "child version");
+      // The parent gets one more commit that the child has not seen.
+      await commit(path, "late.txt");
+      if (!policy) await as({ kind: "sync", id: "feature" });
+      await as({ kind: "publish", id: "feature" });
+      await approve(as);
+      if (policy) await moveBase("before.txt");
+      await as({ kind: "merge", id: "feature" });
+      await moveBase("after.txt");
+      await expect(as({ kind: "review", id: "child" })).rejects.toThrow();
+      const synced = await as({ kind: "sync", id: "child" });
+      expect(synced.target.ref).toBe("main");
+      const { patch } = await as({ kind: "review", id: "child" });
+      expect(patch.match(/^diff .*$/gm)).toEqual([
+        "diff --git a/feature.txt b/feature.txt",
+      ]);
+      expect(patch).toContain("+child version");
+      expect(git(child, "ls-files").split("\n")).toContain("after.txt");
+    }), 120000);
+
+test("a sync finished by hand partway is resumed", () =>
+  scenario("squash", "requireCurrentBase=false\n", async (h) => {
+    const { as, git, commit, moveBase, path } = h;
+    const child = (await as({ kind: "open", id: "child", parent: "feature" })).path;
+    await commit(child, "shared.txt", "child");
+    await approve(as);
+    // This conflicts with the child, and the parent then lands on top of it.
+    await moveBase("shared.txt", "base");
+    await as({ kind: "merge", id: "feature" });
+    await expect(as({ kind: "sync", id: "child" })).rejects.toThrow("conflicted");
+    await expect(as({ kind: "recover", id: "child" })).rejects.toThrow();
+    await commit(child, "shared.txt", "both");
+    expect(await as({ kind: "recover", id: "child" })).toMatchObject({
+      disposition: "partial",
+    });
+    await as({ kind: "sync", id: "child" });
+    expect((await as({ kind: "review", id: "child" })).patch.match(/^diff/gm)).toHaveLength(1);
   }), 120000);
 
 test("a base that was rewritten or conflicts is refused before merging", () =>

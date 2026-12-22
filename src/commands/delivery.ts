@@ -18,7 +18,6 @@ import {
   begin,
   complete,
   assertRemote,
-  activeDescendants,
 } from "./context";
 
 const fail = (message: string): never => {
@@ -107,6 +106,7 @@ async function sourceTrees(
   }
   return { commits, trees };
 }
+// Returns the base commit the result landed on.
 export async function verifyHostedResult(
   ctx: Context,
   lane: Lane,
@@ -115,7 +115,7 @@ export async function verifyHostedResult(
   result: string,
   strategy: MergeStrategy,
   expectedPushDigest: string,
-): Promise<void> {
+): Promise<string> {
   const remote = await assertRemote(ctx, true);
   const url = await ctx.git.exec(["remote", "get-url", "--push", remote]);
   if (pushDigest(ctx, remote, url) !== expectedPushDigest)
@@ -149,18 +149,18 @@ export async function verifyHostedResult(
       (await mergedTree(ctx, landedOn, head)) !== resultTree
     )
       return reject();
-    return;
+    return landedOn;
   }
   const headTree = await ctx.git.exec(["rev-parse", `${head}^{tree}`]);
   if (resultTree !== headTree) return reject();
   if (strategy === "merge") {
     if (parents.length !== 2 || parents[0] !== base || parents[1] !== head)
       return reject();
-    return;
+    return base;
   }
   if (strategy === "squash") {
     if (parents.length !== 1 || parents[0] !== base) return reject();
-    return;
+    return base;
   }
   const source = await sourceTrees(ctx, base, head);
   const raw = await ctx.git.exec([
@@ -189,6 +189,7 @@ export async function verifyHostedResult(
     previous = commit;
   }
   if (previous !== result) return reject();
+  return base;
 }
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const marker = (signature: string) => `lanes-evidence/v1 ${signature}`;
@@ -677,7 +678,6 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
     block("Parent must be merged first");
   const { evidence: ev } = await evidence(ctx, lane);
   if (report) report.evidence = ev;
-  const descendants = activeDescendants(ctx, lane.id).length > 0;
   let p: Pull | undefined;
   if (ctx.host) {
     p = await inspect(() => currentPull(ctx, lane, ev.head, ev.base));
@@ -725,12 +725,8 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   }
   if (!ctx.host && ctx.config.strategy !== "ff-only")
     block("Local merge supports ff-only");
-  if (
-    ctx.host &&
-    (ctx.config.strategy === "ff-only" ||
-      (descendants && ctx.config.strategy !== "merge"))
-  )
-    block("Configured strategy cannot preserve active descendants");
+  if (ctx.host && ctx.config.strategy === "ff-only")
+    block("Hosted merge needs the merge, squash or rebase strategy");
   let hostedPushDigest: string | undefined;
   if (ctx.host) {
     if (ctx.config.strategy === "rebase")
@@ -838,6 +834,7 @@ export async function merge(ctx: Context, id: string) {
       : undefined,
   });
   let result: string;
+  let onto = ev.base;
   const gh = ctx.host;
   // Nothing has been changed until this passes, so a refusal needs no recovery.
   const recheck = async () => {
@@ -873,7 +870,7 @@ export async function merge(ctx: Context, id: string) {
       !eq(merged.baseRepository, ctx.config.repository!)
     )
       fail("Merge result could not be verified");
-    await verifyHostedResult(
+    onto = await verifyHostedResult(
       ctx,
       lane,
       ev.base,
@@ -896,7 +893,7 @@ export async function merge(ctx: Context, id: string) {
     if (result !== ev.head) fail("Local merge result could not be verified");
   }
   lane.phase = "merged";
-  lane.merged = { head: ev.head, result };
+  lane.merged = { head: ev.head, result, onto };
   complete(ctx, lane);
   return { head: ev.head, result };
 }
@@ -1026,6 +1023,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
   }
   if (pending.kind === "merge" && pending.before && pending.target) {
     let result: string;
+    let onto = pending.target.sha;
     if (gh && pending.publication?.number) {
       const p = await gh.pull(pending.publication.number);
       if (
@@ -1050,7 +1048,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       if (!pending.mergeStrategy || !pending.pushDigest)
         return fail("Merge journal lacks immutable result identity");
       result = p.mergeSha!;
-      await verifyHostedResult(
+      onto = await verifyHostedResult(
         ctx,
         lane,
         pending.target.sha,
@@ -1077,7 +1075,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       result = pending.before;
     } else return fail("Merge outcome is unknown");
     lane.phase = "merged";
-    lane.merged = { head: pending.before, result };
+    lane.merged = { head: pending.before, result, onto };
     complete(ctx, lane);
     return { recovered: "merged", result };
   }

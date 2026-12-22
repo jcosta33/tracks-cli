@@ -8,7 +8,7 @@ export type Config = {
   provider: "local" | "github";
   repository?: string;
   remote?: string;
-  branchPrefix: string;
+  naming: Naming;
   worktreeRoot: string;
   owners: string[];
   maxActive: number;
@@ -32,6 +32,7 @@ const keys = new Set([
   "repository",
   "remote",
   "branchPrefix",
+  "naming",
   "worktreeRoot",
   "owners",
   "maxActive",
@@ -75,6 +76,52 @@ function table(
   for (const key of Object.keys(value))
     if (!allowed.includes(key)) bad(`Unknown configuration key: ${name}.${key}`);
   return value as Record<string, unknown>;
+}
+export type Naming = {
+  // Templates over {id}, {type} and {issue}.
+  branch: string;
+  directory: string;
+  // Allowed types; empty allows any.
+  types: string[];
+  required: ("type" | "issue" | "model")[];
+};
+function parseNaming(raw: unknown, prefix?: string): Naming {
+  const data = table(raw, "naming", ["branch", "directory", "types", "required"]);
+  const template = (key: "branch" | "directory", def: string) => {
+    const v = data[key] ?? def;
+    if (
+      typeof v !== "string" ||
+      v.split("{id}").length !== 2 ||
+      // A brace that is left over is a misspelled placeholder.
+      /[{}]/.test(v.replace(/\{(id|type|issue)\}/g, "")) ||
+      !branch(v.replace(/\{(id|type|issue)\}/g, "x")) ||
+      (key === "directory" && v.includes("/"))
+    )
+      return bad(`Invalid naming ${key}`);
+    return v;
+  };
+  if (prefix !== undefined && data.branch !== undefined)
+    bad("Use either branchPrefix or naming branch");
+  const words = (key: "types" | "required") => {
+    const v = data[key] ?? [];
+    if (
+      !Array.isArray(v) ||
+      v.some((x) => typeof x !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(x)) ||
+      new Set(v).size !== v.length
+    )
+      return bad(`Invalid naming ${key}`);
+    return v as string[];
+  };
+  const names = {
+    branch: template("branch", `${prefix ?? "lanes/"}{id}`),
+    directory: template("directory", "{id}"),
+  };
+  const required = new Set(words("required"));
+  if ([...required].some((key) => !["type", "issue", "model"].includes(key)))
+    bad("Invalid naming required");
+  if (Object.values(names).some((name) => name.includes("{type}")))
+    required.add("type");
+  return { ...names, types: words("types"), required: [...required] as Naming["required"] };
 }
 function parseTracker(raw: unknown, repository?: string): TrackerConfig {
   const data = table(raw, "tracker", [
@@ -186,8 +233,12 @@ export function parseConfig(text: string, root: string): Config {
   const provider = string("provider", "local");
   if (provider !== "local" && provider !== "github")
     return bad("Invalid provider");
-  const prefix = string("branchPrefix", "lanes/");
-  if (!prefix.endsWith("/") || !branch(prefix + "test"))
+  const prefix =
+    data.branchPrefix === undefined ? undefined : string("branchPrefix");
+  if (
+    prefix !== undefined &&
+    (!prefix.endsWith("/") || /[{}]/.test(prefix) || !branch(prefix + "test"))
+  )
     bad("Invalid branchPrefix");
   const repository =
     data.repository === undefined ? undefined : string("repository");
@@ -237,7 +288,7 @@ export function parseConfig(text: string, root: string): Config {
     provider,
     repository,
     remote,
-    branchPrefix: prefix,
+    naming: parseNaming(data.naming ?? {}, prefix),
     worktreeRoot: resolve(
       root,
       string("worktreeRoot", `../${basename(root)}-lanes`),

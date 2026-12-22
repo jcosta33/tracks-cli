@@ -37,12 +37,8 @@ export async function assertCheckout(
   lane: Lane,
   requireClean = false,
 ): Promise<string> {
-  if (
-    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(lane.id) ||
-    lane.branch !== ctx.config.branchPrefix + lane.id ||
-    resolve(lane.path) !== resolve(ctx.config.worktreeRoot, lane.id)
-  )
-    fail("Managed checkout identity does not match configuration");
+  if (resolve(lane.path) === resolve(ctx.git.root))
+    fail("The primary checkout cannot be a track");
   if (!existsSync(lane.path) || realpathSync(lane.path) !== resolve(lane.path))
     fail("Managed checkout path is missing or not canonical");
   const entries = await ctx.git.worktrees();
@@ -97,8 +93,8 @@ export async function currentTarget(ctx: Context, lane: Lane): Promise<Target> {
   const sha = await ctx.git.resolve(revision);
   if (lane.parent) {
     const p = laneFor(ctx, lane.parent);
-    if (!p.merged || !(await ctx.git.isAncestor(p.merged.head, sha)))
-      fail("Completed parent head is not integrated into base");
+    if (!p.merged || !(await ctx.git.isAncestor(p.merged.result, sha)))
+      fail("Completed parent is not integrated into base");
   }
   return { ref, sha };
 }

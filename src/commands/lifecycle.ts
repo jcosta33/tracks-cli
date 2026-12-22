@@ -14,7 +14,13 @@ import {
   laneFor,
 } from "./context";
 import { LanesError } from "../runtime";
-import { Lane, Pending, State } from "../platform/state";
+import { trackDetails, trackNames } from "./naming";
+import {
+  Lane,
+  Pending,
+  State,
+  type TrackDetails,
+} from "../platform/state";
 const fail = (s: string): never => {
   throw new LanesError("lane_state", s);
 };
@@ -114,12 +120,19 @@ export async function status(ctx: Context) {
     pending: lanes.flatMap((lane) => (lane.pending ? [lane.pending] : [])),
   };
 }
-export async function open(ctx: Context, id: string, parent?: string) {
+export type TrackOptions = TrackDetails & { parent?: string };
+async function newTrack(
+  ctx: Context,
+  id: string,
+  options: TrackOptions,
+): Promise<Lane> {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
     fail("Track ID must be a lowercase slug");
   const owner = await actorFor(ctx.git, ctx.options.actor);
   if (ctx.config.owners.length && !ctx.config.owners.includes(owner))
     fail("Actor is not an authorized owner");
+  const details = trackDetails(ctx.config, options);
+  const { parent } = options;
   if (parent) {
     if (!ctx.config.allowStacking) fail("Stacking is disabled");
     const p = laneFor(ctx, parent);
@@ -127,11 +140,26 @@ export async function open(ctx: Context, id: string, parent?: string) {
     assertSettled(p);
     await assertCheckout(ctx, p, true);
   }
-  const branch = ctx.config.branchPrefix + id;
+  const { branch, directory } = trackNames(ctx.config, id, details);
+  return {
+    id,
+    branch,
+    path: resolve(ctx.config.worktreeRoot, directory),
+    owner,
+    ...details,
+    ...(parent ? { parent } : {}),
+    target: { ref: "", sha: "" },
+    phase: "active",
+    reviews: [],
+  };
+}
+export async function open(ctx: Context, id: string, options: TrackOptions = {}) {
+  const lane = await newTrack(ctx, id, options);
+  const { branch, owner } = lane;
   if ((await ctx.git.run(["check-ref-format", "--branch", branch])).code !== 0)
     fail("Invalid branch name");
-  const path = destination(resolve(ctx.git.root, ctx.config.worktreeRoot, id));
-  assertReservable(ctx, ctx.state, { id, branch, path });
+  const path = (lane.path = destination(lane.path));
+  assertReservable(ctx, ctx.state, lane);
   const branchCheck = await ctx.git.run([
     "show-ref",
     "--verify",
@@ -148,16 +176,6 @@ export async function open(ctx: Context, id: string, parent?: string) {
     )
   )
     fail("Branch or worktree destination already exists");
-  const lane: Lane = {
-    id,
-    branch,
-    path,
-    owner,
-    ...(parent ? { parent } : {}),
-    target: { ref: "", sha: "" },
-    phase: "active",
-    reviews: [],
-  };
   lane.target = await currentTarget(ctx, lane);
   const plan = { action: "open", id, branch, path, owner, target: lane.target };
   if (ctx.options.dryRun) return { ...plan, dryRun: true };
@@ -171,12 +189,24 @@ export async function open(ctx: Context, id: string, parent?: string) {
   complete(ctx, lane);
   return plan;
 }
-export async function claim(ctx: Context, id: string) {
+// Takes over a checkout that already exists: the one policy would name, or the one at a path.
+export async function claim(
+  ctx: Context,
+  id: string,
+  options: TrackOptions & { path?: string } = {},
+) {
+  const given = options.path;
   if (Object.hasOwn(ctx.state.lanes, id)) {
     const lane = laneFor(ctx, id);
     active(lane);
     await assertOwner(ctx, lane);
     await assertCheckout(ctx, lane);
+    if (
+      [given, options.parent, options.type, options.issue, options.model].some(
+        (x) => x !== undefined,
+      )
+    )
+      fail("Track is already claimed; its details are fixed");
     return {
       action: "claim",
       id,
@@ -184,41 +214,39 @@ export async function claim(ctx: Context, id: string) {
       ...(ctx.options.dryRun ? { dryRun: true } : {}),
     };
   }
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
-    fail("Track ID must be a lowercase slug");
-  const owner = await actorFor(ctx.git, ctx.options.actor);
-  if (ctx.config.owners.length && !ctx.config.owners.includes(owner))
-    fail("Actor is not an authorized owner");
-  const branch = ctx.config.branchPrefix + id;
-  if ((await ctx.git.run(["check-ref-format", "--branch", branch])).code !== 0)
-    fail("Invalid branch name");
-  const path = destination(resolve(ctx.config.worktreeRoot, id));
-  if (path === resolve(ctx.git.root)) fail("Cannot claim primary checkout");
-  assertReservable(ctx, ctx.state, { id, branch, path });
-  const trees = await ctx.git.worktrees();
-  const matching = trees.filter(
-    (w) => resolve(w.path) === path || w.branch === `refs/heads/${branch}`,
+  const lane = await newTrack(ctx, id, options);
+  const { owner } = lane;
+  const path = destination(
+    given === undefined ? lane.path : resolve(ctx.options.cwd, given),
   );
+  if (path === resolve(ctx.git.root)) fail("Cannot claim primary checkout");
+  const matching = (await ctx.git.worktrees()).filter(
+    (w) =>
+      resolve(w.path) === path ||
+      (given === undefined && w.branch === `refs/heads/${lane.branch}`),
+  );
+  const found = matching[0];
   if (
     matching.length !== 1 ||
-    resolve(matching[0]!.path) !== path ||
-    matching[0]!.branch !== `refs/heads/${branch}` ||
-    matching[0]!.prunable
+    resolve(found!.path) !== path ||
+    !found!.branch?.startsWith("refs/heads/") ||
+    (given === undefined && found!.branch !== `refs/heads/${lane.branch}`) ||
+    found!.prunable
   )
-    fail("No eligible isolated worktree at the configured path");
-  const lane: Lane = {
-    id,
-    branch,
-    path,
-    owner,
-    target: { ref: "", sha: "" },
-    phase: "active",
-    reviews: [],
-  };
+    return fail("No eligible isolated worktree at the configured path");
+  const branch = found!.branch.slice("refs/heads/".length);
+  if (branch === ctx.config.base) fail("Cannot claim the base branch");
+  Object.assign(lane, { branch, path });
+  assertReservable(ctx, ctx.state, lane);
   const head = await assertCheckout(ctx, lane, true);
   lane.target = await currentTarget(ctx, lane);
-  if (!(await ctx.git.isAncestor(lane.target.sha, head)))
-    fail("Worktree does not contain the current base");
+  if (!(await ctx.git.isAncestor(lane.target.sha, head))) {
+    const shared = await ctx.git.run(["merge-base", lane.target.sha, head]);
+    if (ctx.config.requireCurrentBase || shared.code !== 0)
+      fail("Worktree does not contain the current base");
+    // The base moved on after this checkout left it, which this policy allows.
+    lane.target.sha = shared.out.toString("utf8").trim();
+  }
   const result = {
     action: "claim",
     id,
@@ -251,16 +279,34 @@ export async function sync(ctx: Context, id: string) {
       targetSource: "cached",
     };
   begin(ctx, { kind: "sync", laneId: id, before, target });
-  if (!(await ctx.git.isAncestor(target.sha, before))) {
+  const integrate = async (sha: string, ...strategy: string[]) => {
+    if (await ctx.git.isAncestor(sha, await ctx.git.resolve("HEAD", lane.path)))
+      return;
     const merge = await ctx.git.run(
-      ["merge", "--no-edit", target.sha],
+      ["merge", "--no-edit", ...strategy, sha],
       lane.path,
     );
     if (merge.code !== 0)
       fail(
         "Merge interrupted or conflicted; resolve or abort, then run recover",
       );
+  };
+  const landed = lane.parent && laneFor(ctx, lane.parent).merged;
+  if (
+    landed &&
+    !(await ctx.git.isAncestor(target.sha, before)) &&
+    !(await ctx.git.isAncestor(landed.head, target.sha))
+  ) {
+    // The parent landed as new commits, for example squashed. Once this track holds the parent's
+    // commits and the base they landed on, the new commits add nothing. Record them as merged
+    // without applying the same change twice.
+    await integrate(landed.head);
+    await integrate(
+      landed.onto ?? (await ctx.git.resolve(`${landed.result}^`)),
+    );
+    await integrate(landed.result, "--strategy=ours");
   }
+  await integrate(target.sha);
   const head = await assertCheckout(ctx, lane, true);
   if (!(await ctx.git.isAncestor(target.sha, head)))
     fail("Merge did not integrate target");
@@ -359,11 +405,16 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
       if (!ctx.options.dryRun) complete(ctx, lane);
       return { ...result, disposition: "aborted" };
     }
-    if (
-      !(await ctx.git.isAncestor(pending.before, head)) ||
-      !(await ctx.git.isAncestor(pending.target.sha, head))
-    )
+    if (!(await ctx.git.isAncestor(pending.before, head)))
       fail("Sync result differs from journal");
+    if (!(await ctx.git.isAncestor(pending.target.sha, head))) {
+      // One of several merges was finished by hand. Another sync does the rest.
+      if (!ctx.options.dryRun) {
+        lane.reviews = [];
+        complete(ctx, lane);
+      }
+      return { ...result, disposition: "partial" };
+    }
     if (!ctx.options.dryRun) {
       lane.target = pending.target;
       lane.reviews = [];

@@ -177,6 +177,33 @@ strategy = "ff-only"
 cleanup = true
 ```
 
+### Names
+
+Tracks names a branch `lanes/ID` and its folder `ID`. `branchPrefix` changes the prefix. For more
+control use a `[naming]` table instead:
+
+```toml
+[naming]
+branch = "{type}/{issue}/{id}"     # fix/12/beat, or fix/beat without an issue
+directory = "{type}-{issue}-{id}"  # below worktreeRoot
+types = ["feat", "fix", "docs"]    # empty allows any
+required = ["model"]               # any of type, issue and model
+```
+
+Give the values when a track starts: `tracks open beat --type fix --issue 12 --model glm-5.3`.
+Tracks records them with the branch and folder, so changing the policy later does not disturb open
+tracks. `--issue` only links the track to an issue. Claim the issue with `tracks issue claim`.
+
+To take over a checkout that was made another way, run `tracks claim ID --path PATH`. It keeps the
+branch and folder it has. The checkout must be clean and must not be the primary one.
+
+### Stacks
+
+`tracks open ID --parent OTHER` starts a track on top of another. When the parent has merged, run
+`tracks sync` on the child, then publish and review it again. This also works when the parent was
+squashed or rebased: Tracks records the landed commits as already merged, so the parent's changes
+neither conflict nor show up again in the child's review.
+
 ### GitHub
 
 - **Configure the remote.** Set `provider = "github"`, `repository = "owner/repo"`,
@@ -270,8 +297,7 @@ tokens. An App account must always be listed, such as `my-app[bot]`. See
 
 - Git identity or `--actor` identifies the operator. Local identities are
   cooperative labels. Keep credentials in the environment.
-- `claim` can adopt a clean checkout at the configured path and branch when its
-  base is integrated. The first safe claim reserves ownership.
+- `claim` can adopt a clean checkout when its base is integrated. The first safe claim reserves ownership.
 - Tracks stores mutable state under the Git common directory. Use `tracks recover ID`
   to reconcile a pending operation and inspect its result before continuing. The ID can be left
   out when only one track has one.

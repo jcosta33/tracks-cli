@@ -4,7 +4,7 @@ import { initialize, doctor } from "./commands/bootstrap";
 import { Store, type State } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
 import { hostFor, trackerFor, trackerAuthenticated } from "./adapters";
-import { status, open, claim, sync, cleanup, recoverLocal } from "./commands/lifecycle";
+import { status, open, claim, sync, cleanup, recoverLocal, type TrackOptions } from "./commands/lifecycle";
 import {
   publish,
   ready,
@@ -22,10 +22,10 @@ export type Command =
   | { kind: "init"; base?: string; skipSkill?: boolean }
   | { kind: "doctor" | "status" }
   | { kind: "recover"; id?: string }
-  | { kind: "open"; id: string; parent?: string }
+  | ({ kind: "open"; id: string } & TrackOptions)
+  | ({ kind: "claim"; id: string; path?: string } & TrackOptions)
   | {
       kind:
-        | "claim"
         | "sync"
         | "ready"
         | "readiness"
@@ -129,9 +129,9 @@ async function runCommand(command: Command, options: Options) {
       case "status":
         return status(ctx);
       case "open":
-        return open(ctx, command.id, command.parent);
+        return open(ctx, command.id, command);
       case "claim":
-        return claim(ctx, command.id);
+        return claim(ctx, command.id, command);
       case "sync":
         return sync(ctx, command.id);
       case "cleanup":
@@ -164,10 +164,11 @@ async function runCommand(command: Command, options: Options) {
     throw new LanesError("USAGE", "Unknown command");
   };
   if (readOnly || id === undefined) return execute();
-  // One command at a time per track. Opening on a parent also keeps the parent from being
+  // One command at a time per track. Starting on a parent also keeps the parent from being
   // merged or cleaned up meanwhile.
   const names = [id];
-  if (command.kind === "open" && command.parent) names.push(command.parent);
+  if ((command.kind === "open" || command.kind === "claim") && command.parent)
+    names.push(command.parent);
   return store.holding(names, execute);
 }
 function onlyPending(state: State): string | undefined {
