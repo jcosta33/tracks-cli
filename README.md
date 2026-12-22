@@ -264,8 +264,12 @@ tokens. An App account must always be listed, such as `my-app[bot]`. See
   cooperative labels. Keep credentials in the environment.
 - `claim` can adopt a clean checkout at the configured path and branch when its
   base is integrated. The first safe claim reserves ownership.
-- Tracks stores mutable state under the Git common directory. Use `tracks recover`
-  to reconcile a pending operation and inspect its result before continuing.
+- Tracks stores mutable state under the Git common directory. Use `tracks recover ID`
+  to reconcile a pending operation and inspect its result before continuing. The ID can be left
+  out when only one track has one.
+- Each track has its own lock and its own pending operation, so an interrupted or slow track does
+  not hold up the others. A second command on the same track waits ten seconds, then refuses. A
+  pending operation in `tracks status` can also mean that a command is still running.
 - `cleanup` refuses ineligible work. Preserve unfinished work, dependent tracks
   and dirty worktrees. To roll back, stop operations and preserve the Git common
   directory and worktrees. Remove the executable only once no pending work needs recovery.
@@ -287,7 +291,8 @@ GitHub conditions merge on the head only; a concurrent base change can take effe
 
 The CLI calls each unit of work a track. For compatibility, version 1 keeps `lanes.toml`,
 `lanes.policyRef`, `LANES_*` variables, branch and worktree defaults, JSON fields such as `lanes`,
-and existing review and recovery state. Keep these in place. Run `tracks init`
+and existing review and recovery state. Keep these in place. The first change saved by this
+version upgrades the stored state, and older Tracks binaries then refuse to read it. Run `tracks init`
 to add `.agents/skills/tracks/SKILL.md`. It leaves any old `lanes` skill untouched.
 Check local customizations before retiring the old skill.
 

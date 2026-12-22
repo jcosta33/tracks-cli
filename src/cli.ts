@@ -12,6 +12,7 @@ Commands: init, doctor, issue, status, open, claim, sync, publish, ready, review
   publish ID [--title TITLE] [--body BODY]
   review ID [--verdict approve|request-changes --signature SHA [--body BODY] [--summary JSON]]
   claim|sync|ready|checks|readiness|merge|cleanup ID
+  recover [ID]
 Global: --repo PATH  --actor ACTOR  --dry-run  --json  --non-interactive  --help  --version
 `;
 function parse(args: string[]): {
@@ -131,7 +132,11 @@ function parse(args: string[]): {
     };
   }
   const needsId = !["init", "doctor", "status", "recover"].includes(kind);
-  if (positional.length !== (needsId ? 2 : 1))
+  if (
+    kind === "recover"
+      ? positional.length > 2
+      : positional.length !== (needsId ? 2 : 1)
+  )
     throw new LanesError(
       "USAGE",
       needsId ? "Exactly one track ID is required" : "Unexpected arguments",
@@ -144,8 +149,10 @@ function parse(args: string[]): {
       break;
     case "doctor":
     case "status":
-    case "recover":
       command = { kind };
+      break;
+    case "recover":
+      command = { kind, ...(positional[1] ? { id: positional[1] } : {}) };
       break;
     case "open":
       command = { kind, id, parent: str("parent") };

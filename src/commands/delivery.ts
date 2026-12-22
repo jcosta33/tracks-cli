@@ -414,7 +414,7 @@ export async function publish(
     publication = { ...publication, number: p.number, url: p.url };
   }
   lane.publication = publication;
-  complete(ctx);
+  complete(ctx, lane);
   return { publication };
 }
 export async function ready(ctx: Context, id: string) {
@@ -454,7 +454,7 @@ export async function ready(ctx: Context, id: string) {
   });
   const result = await gh.markReady(publication.number, head);
   checkPull(ctx, lane, result.pull, head, target.sha, true);
-  complete(ctx);
+  complete(ctx, lane);
   return { publication, draft: false, changed: result.changed };
 }
 function parseSummary(raw: string): ReviewSummary {
@@ -490,7 +490,6 @@ export async function review(
   const summary =
     input.summary === undefined ? undefined : parseSummary(input.summary);
   if (!input.verdict) return prepared;
-  if (ctx.state.pending) fail("An operation requires recovery");
   if (input.signature !== prepared.evidence.signature)
     fail("Review signature is missing or stale");
   const actor = await actorFor(ctx.git, ctx.options.actor);
@@ -511,7 +510,7 @@ export async function review(
       signature: prepared.evidence.signature,
       summary,
     });
-    ctx.save();
+    ctx.save(lane.id);
     return { reviewer: actor, verdict: input.verdict, ...prepared.evidence };
   }
   const p = await currentPull(
@@ -572,8 +571,8 @@ export async function review(
         error.details.status === 404 ||
         error.details.status === 422)
     ) {
-      ctx.state.pending!.rejectionStatus = error.details.status;
-      ctx.save();
+      lane.pending!.rejectionStatus = error.details.status;
+      ctx.save(lane.id);
     }
     throw error;
   }
@@ -589,7 +588,7 @@ export async function review(
     !result.body.includes(`lanes-operation/v1 ${operationId}`)
   )
     fail("Submitted review could not be verified");
-  complete(ctx);
+  complete(ctx, lane);
   return {
     reviewer: remoteActor,
     verdict: input.verdict,
@@ -647,7 +646,7 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
       return undefined;
     }
   };
-  if (ctx.state.pending) block("Recover the pending operation before merge");
+  if (lane.pending) block("Recover the pending operation before merge");
   if (lane.phase !== "active") fail("Track is not active");
   await inspect(() => assertOwner(ctx, lane));
   if (lane.parent && ctx.state.lanes[lane.parent]?.phase === "active")
@@ -738,7 +737,7 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
         fail("Remote base has advanced");
       if (report && p.draft) return;
       const current = await currentPull(ctx, lane, ev.head, ev.base, true);
-      if (ctx.state.pending?.kind === "merge" && !report)
+      if (lane.pending?.kind === "merge" && !report)
         await verifyReviews(current);
     } else {
       if (ctx.config.requirePublication) {
@@ -799,9 +798,18 @@ export async function merge(ctx: Context, id: string) {
       ? (ctx.config.strategy as MergeStrategy)
       : undefined,
   });
-  await preflight();
   let result: string;
   const gh = ctx.host;
+  // Nothing has been changed until this passes, so a refusal needs no recovery.
+  const recheck = async () => {
+    try {
+      await preflight();
+    } catch (e) {
+      complete(ctx, lane);
+      throw e;
+    }
+  };
+  if (gh) await recheck();
   if (gh) {
     result = (
       await gh.merge(
@@ -833,17 +841,21 @@ export async function merge(ctx: Context, id: string) {
       hostedPushDigest!,
     );
   } else {
-    const tree = (await ctx.git.worktrees()).find(
-      (t) => t.branch === localRef || t.branch === lane.target.ref,
-    );
-    if (tree) await ctx.git.exec(["merge", "--ff-only", ev.head], tree.path);
-    else await ctx.git.exec(["update-ref", localRef, ev.head, ev.base]);
-    result = await ctx.git.resolve(localRef);
+    // Local merges of different tracks move the same branch.
+    result = await ctx.exclusive("base", async () => {
+      await recheck();
+      const tree = (await ctx.git.worktrees()).find(
+        (t) => t.branch === localRef || t.branch === lane.target.ref,
+      );
+      if (tree) await ctx.git.exec(["merge", "--ff-only", ev.head], tree.path);
+      else await ctx.git.exec(["update-ref", localRef, ev.head, ev.base]);
+      return ctx.git.resolve(localRef);
+    });
     if (result !== ev.head) fail("Local merge result could not be verified");
   }
   lane.phase = "merged";
   lane.merged = { head: ev.head, result };
-  complete(ctx);
+  complete(ctx, lane);
   return { head: ev.head, result };
 }
 export async function recoverDelivery(ctx: Context, pending: Pending) {
@@ -882,7 +894,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
     const observed = await remoteTip(ctx, pushUrl, lane);
     if (observed !== pending.before) {
       if (observed === pending.priorTip) {
-        complete(ctx);
+        complete(ctx, lane);
         return { recovered: "no-effect" };
       }
       return fail(
@@ -896,14 +908,14 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
     if (gh) {
       const p = await gh.findPull(lane.branch);
       if (!p) {
-        complete(ctx);
+        complete(ctx, lane);
         return { recovered: "branch-pushed" };
       }
       checkPull(ctx, lane, p, pending.before, pending.target.sha);
       publication = { ...publication, number: p.number, url: p.url };
     }
     lane.publication = publication;
-    complete(ctx);
+    complete(ctx, lane);
     return { recovered: "published", publication };
   }
   if (
@@ -937,12 +949,12 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
             : "CHANGES_REQUESTED"),
     );
     if (marked.length === 0 && pending.rejectionStatus !== undefined) {
-      complete(ctx);
+      complete(ctx, lane);
       return { recovered: "no-effect" };
     }
     if (marked.length !== 1 || matches.length !== 1)
       fail("Review outcome is unknown");
-    complete(ctx);
+    complete(ctx, lane);
     return { recovered: "reviewed" };
   }
   if (
@@ -963,7 +975,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       !eq(p.baseRepository, ctx.config.repository!)
     )
       fail("Pull request identity does not match pending ready");
-    complete(ctx);
+    complete(ctx, lane);
     return {
       recovered: p.draft ? "no-effect" : "ready",
       state: p.merged ? "merged" : p.state,
@@ -975,7 +987,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       const p = await gh.pull(pending.publication.number);
       if (p.state === "open" && !p.merged) {
         checkPull(ctx, lane, p, pending.before, pending.target.sha);
-        complete(ctx);
+        complete(ctx, lane);
         return { recovered: "no-effect" };
       }
       if (
@@ -1008,14 +1020,19 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
           : `refs/heads/${pending.target.ref}`,
       );
       if (result === pending.target.sha) {
-        complete(ctx);
+        complete(ctx, lane);
         return { recovered: "no-effect" };
       }
-      if (result !== pending.before) fail("Base advanced beyond pending merge");
+      // Later merges can move the base on. This one happened if the base contains it.
+      if (!(await ctx.git.isAncestor(pending.before, result))) {
+        complete(ctx, lane);
+        return { recovered: "no-effect" };
+      }
+      result = pending.before;
     } else return fail("Merge outcome is unknown");
     lane.phase = "merged";
     lane.merged = { head: pending.before, result };
-    complete(ctx);
+    complete(ctx, lane);
     return { recovered: "merged", result };
   }
   return fail("Pending delivery operation cannot be safely reconciled");

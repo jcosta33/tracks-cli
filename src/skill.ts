@@ -33,5 +33,5 @@ When policy has a \`[tracker]\` table, claim an issue before starting it with \`
 
 ## Recovery
 
-If interrupted or refused because an operation is pending, inspect \`tracks status --json\` and run \`tracks recover --dry-run\`, then \`tracks recover\` when its reconciliation is safe. A refusal or unknown outcome is a blocker, not permission to retry blindly or delete state. Inspect the worktree, Git and hosting result; preserve evidence and report what remains uncertain. The track owner can reconcile pending operations; an eligible reviewer can reconcile their own pending review.
+If interrupted or refused because an operation is pending, inspect \`tracks status --json\` and run \`tracks recover ID --dry-run\`, then \`tracks recover ID\` when its reconciliation is safe. Only that track and tracks stacked on it wait for recovery; a pending operation can also belong to a command that is still running, so check before recovering. A refusal or unknown outcome is a blocker, not permission to retry blindly or delete state. Inspect the worktree, Git and hosting result; preserve evidence and report what remains uncertain. The track owner can reconcile pending operations; an eligible reviewer can reconcile their own pending review.
 `;

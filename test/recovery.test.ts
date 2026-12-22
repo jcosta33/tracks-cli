@@ -75,10 +75,24 @@ test("publication recovery pins push destination and prior tip", async () => {
     await expect(run({ kind: "recover" }, owner)).rejects.toThrow(
       "destination changed",
     );
-    await expect(run({ kind: "open", id: "other" }, owner)).rejects.toThrow(
+    await expect(run({ kind: "sync", id: "feature" }, owner)).rejects.toThrow(
       "Recover the pending operation",
     );
     git(repo, "remote", "set-url", "origin", a);
+    // Another track is not held up, except one stacked on the interrupted track.
+    await run({ kind: "open", id: "other" }, owner);
+    await expect(
+      run({ kind: "open", id: "child", parent: "feature" }, owner),
+    ).rejects.toThrow("Recover the pending operation");
+    await expect(
+      run({ kind: "publish", id: "other" }, owner),
+    ).rejects.toThrow();
+    await expect(run({ kind: "recover" }, owner)).rejects.toThrow(
+      "name one: feature, other",
+    );
+    expect(await run({ kind: "recover", id: "other" }, owner)).toMatchObject({
+      recovered: "no-effect",
+    });
     expect(await run({ kind: "recover" }, owner)).toMatchObject({
       recovered: "no-effect",
     });
@@ -170,8 +184,9 @@ test("hosted result verifies squash and rebase object shapes", async () => {
       git: g,
       ...policy,
       options: { cwd: repo },
-      state: { version: 1 as const, lanes: { x: lane } },
+      state: { version: 2 as const, lanes: { x: lane } },
       save: () => {},
+      exclusive: <T>(_: string, fn: () => Promise<T>) => fn(),
     };
     const hash = (x: string) => createHash("sha256").update(x).digest("hex");
     const scope = hash(JSON.stringify(["lanes-scope/v1", "local", null, null]));

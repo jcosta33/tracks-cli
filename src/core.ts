@@ -1,7 +1,7 @@
 import { discoverGit } from "./platform/git";
 import { loadConfig } from "./platform/config";
 import { initialize, doctor } from "./commands/bootstrap";
-import { Store } from "./platform/state";
+import { Store, type State } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
 import { hostFor, trackerFor, trackerAuthenticated } from "./adapters";
 import { status, open, claim, sync, cleanup, recoverLocal } from "./commands/lifecycle";
@@ -15,12 +15,13 @@ import {
   recoverDelivery,
 } from "./commands/delivery";
 import { issue, type IssueCommand } from "./commands/issues";
-import type { Context } from "./commands/context";
+import { assertSettled, laneFor, type Context } from "./commands/context";
 
 export type Command =
   | IssueCommand
   | { kind: "init"; base?: string; skipSkill?: boolean }
-  | { kind: "doctor" | "status" | "recover" }
+  | { kind: "doctor" | "status" }
+  | { kind: "recover"; id?: string }
   | { kind: "open"; id: string; parent?: string }
   | {
       kind:
@@ -82,30 +83,48 @@ async function runCommand(command: Command, options: Options) {
     return issue(command, config, options, trackerFor(config, options));
   }
   const store = new Store(git.commonDir, options.signal);
-  const execute = async (
-    state: ReturnType<Store["read"]>,
-    save: () => void,
-  ) => {
+  const readOnly =
+    options.dryRun ||
+    command.kind === "status" ||
+    command.kind === "readiness" ||
+    command.kind === "checks" ||
+    (command.kind === "review" && !command.verdict);
+  const id =
+    command.kind === "recover"
+      ? (command.id ?? onlyPending(store.read()))
+      : "id" in command
+        ? command.id
+        : undefined;
+  const execute = async () => {
     const { config, policyDigest } = await loadConfig(git);
-    const host = hostFor(config, options);
+    const state = store.read();
     const ctx: Context = {
       git,
       config,
-      host,
+      host: hostFor(config, options),
       policyDigest,
       options,
       state,
-      save,
+      save(lane, check) {
+        if (readOnly)
+          throw new LanesError(
+            "READ_ONLY",
+            "State changes are forbidden in read-only mode",
+          );
+        const own = state.lanes[lane]!;
+        const newest = store.update((current) => {
+          check?.(current);
+          current.lanes[lane] = own;
+        });
+        // Keep this command's own object, which its caller still holds.
+        Object.assign(state.lanes, newest.lanes, { [lane]: own });
+      },
+      exclusive: (resource, fn) =>
+        store.holding([`shared.${resource}`], fn, 60000),
     };
-    if (
-      state.pending &&
-      !["status", "checks", "readiness", "recover"].includes(command.kind)
-    )
-      throw new LanesError(
-        "PENDING_OPERATION",
-        "Recover the pending operation before making changes",
-        state.pending,
-      );
+    if (id !== undefined && Object.hasOwn(state.lanes, id))
+      if (!["status", "checks", "readiness", "recover"].includes(command.kind))
+        assertSettled(state.lanes[id]!);
     switch (command.kind) {
       case "status":
         return status(ctx);
@@ -134,27 +153,33 @@ async function runCommand(command: Command, options: Options) {
         return checks(ctx, command.id);
       case "merge":
         return merge(ctx, command.id);
-      case "recover":
-        if (!state.pending) return { pending: null, status: await status(ctx) };
-        return ["open", "sync", "cleanup"].includes(state.pending.kind)
-          ? recoverLocal(ctx, state.pending)
-          : recoverDelivery(ctx, state.pending);
+      case "recover": {
+        const pending = id === undefined ? undefined : laneFor(ctx, id).pending;
+        if (!pending) return { pending: null, status: await status(ctx) };
+        return ["open", "sync", "cleanup"].includes(pending.kind)
+          ? recoverLocal(ctx, pending)
+          : recoverDelivery(ctx, pending);
+      }
     }
     throw new LanesError("USAGE", "Unknown command");
   };
-  const readOnly =
-    command.kind === "status" ||
-    command.kind === "readiness" ||
-    command.kind === "checks" ||
-    (command.kind === "review" && !command.verdict);
-  if (readOnly || options.dryRun)
-    return execute(store.read(), () => {
-      throw new LanesError(
-        "READ_ONLY",
-        "State changes are forbidden in read-only mode",
-      );
-    });
-  return store.locked(execute);
+  if (readOnly || id === undefined) return execute();
+  // One command at a time per track. Opening on a parent also keeps the parent from being
+  // merged or cleaned up meanwhile.
+  const names = [id];
+  if (command.kind === "open" && command.parent) names.push(command.parent);
+  return store.holding(names, execute);
+}
+function onlyPending(state: State): string | undefined {
+  const ids = Object.values(state.lanes)
+    .filter((lane) => lane.pending)
+    .map((lane) => lane.id);
+  if (ids.length > 1)
+    throw new LanesError(
+      "USAGE",
+      `Several tracks have pending operations; name one: ${ids.join(", ")}`,
+    );
+  return ids[0];
 }
 
 export function run<C extends Command>(

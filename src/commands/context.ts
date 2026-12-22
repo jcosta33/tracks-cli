@@ -12,7 +12,14 @@ export type Context = {
   policyDigest: string;
   options: Options;
   state: State;
-  save: () => void;
+  // Writes the named track over the newest state. The check sees that state first, for rules
+  // that depend on other tracks.
+  save: (id: string, check?: (newest: State) => void) => void;
+  // Runs alone among commands using the same shared resource.
+  exclusive: <T>(
+    resource: "base" | "fetch",
+    fn: () => Promise<T>,
+  ) => Promise<T>;
 };
 const fail = (message: string): never => {
   throw new LanesError("lane_state", message);
@@ -112,14 +119,27 @@ export async function assertCurrent(
     fail("Track target is stale or not integrated; sync first");
   return { head, target };
 }
-export function begin(ctx: Context, pending: Pending): void {
-  if (ctx.state.pending) fail("An operation requires recovery");
-  ctx.state.pending = pending;
-  ctx.save();
+export function assertSettled(lane: Lane): void {
+  if (lane.pending)
+    throw new LanesError(
+      "PENDING_OPERATION",
+      `Recover the pending operation on ${lane.id} before making changes`,
+      lane.pending,
+    );
 }
-export function complete(ctx: Context): void {
-  delete ctx.state.pending;
-  ctx.save();
+export function begin(
+  ctx: Context,
+  pending: Pending,
+  check?: (newest: State) => void,
+): void {
+  const lane = laneFor(ctx, pending.laneId);
+  assertSettled(lane);
+  lane.pending = pending;
+  ctx.save(lane.id, check);
+}
+export function complete(ctx: Context, lane: Lane): void {
+  delete lane.pending;
+  ctx.save(lane.id);
 }
 export function activeDescendants(ctx: Context, id: string): Lane[] {
   return Object.values(ctx.state.lanes).filter((l) => {

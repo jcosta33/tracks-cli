@@ -52,6 +52,8 @@ export type Lane = {
   publication?: Publication;
   merged?: { head: string; result: string };
   reviews: Receipt[];
+  // The unfinished operation on this track, written before its first outside effect.
+  pending?: Pending;
 };
 export type Pending = {
   kind:
@@ -75,16 +77,15 @@ export type Pending = {
   mergeStrategy?: "merge" | "squash" | "rebase";
 };
 export type State = {
-  version: 1;
+  version: 2;
   lanes: Record<string, Lane>;
-  pending?: Pending;
 };
 function safe(path: string): void {
   if (existsSync(path) && lstatSync(path).isSymbolicLink())
     throw new LanesError("UNSAFE_PATH", "Symlink in state storage");
 }
 const empty = (): State => ({
-  version: 1,
+  version: 2,
   lanes: Object.create(null) as Record<string, Lane>,
 });
 function object(v: unknown): v is Record<string, unknown> {
@@ -109,13 +110,47 @@ function receipt(v: unknown): boolean {
     typeof v.signature === "string"
   );
 }
+function pendingOperation(v: unknown): v is Pending {
+  if (!object(v) || typeof v.laneId !== "string") return false;
+  if (
+    !["open", "sync", "publish", "ready", "review", "merge", "cleanup"].includes(
+      String(v.kind),
+    )
+  )
+    return false;
+  if (v.before !== undefined && typeof v.before !== "string") return false;
+  for (const digest of [v.scopeDigest, v.pushDigest])
+    if (
+      digest !== undefined &&
+      (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))
+    )
+      return false;
+  return (
+    (v.priorTip === undefined ||
+      v.priorTip === null ||
+      (typeof v.priorTip === "string" &&
+        /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(v.priorTip))) &&
+    (v.rejectionStatus === undefined ||
+      (typeof v.rejectionStatus === "number" &&
+        [401, 403, 404, 422].includes(v.rejectionStatus))) &&
+    (v.mergeStrategy === undefined ||
+      ["merge", "squash", "rebase"].includes(String(v.mergeStrategy))) &&
+    (v.operationId === undefined || typeof v.operationId === "string") &&
+    (v.publication === undefined || publication(v.publication)) &&
+    (v.receipt === undefined || receipt(v.receipt)) &&
+    (v.target === undefined ||
+      (object(v.target) &&
+        typeof v.target.ref === "string" &&
+        typeof v.target.sha === "string"))
+  );
+}
 function decode(raw: string): State {
   try {
     const x: unknown = JSON.parse(raw);
     if (!x || typeof x !== "object" || Array.isArray(x)) throw 0;
     const s = x as Record<string, unknown>;
     if (
-      s.version !== 1 ||
+      (s.version !== 1 && s.version !== 2) ||
       !s.lanes ||
       typeof s.lanes !== "object" ||
       Array.isArray(s.lanes)
@@ -148,71 +183,21 @@ function decode(raw: string): State {
       )
         throw 0;
       if (!l.reviews.every(receipt)) throw 0;
+      if (
+        l.pending !== undefined &&
+        (!pendingOperation(l.pending) || l.pending.laneId !== id)
+      )
+        throw 0;
       lanes[id] = value as Lane;
     }
-    if (
-      s.pending !== undefined &&
-      (!s.pending ||
-        typeof s.pending !== "object" ||
-        Array.isArray(s.pending) ||
-        ![
-          "open",
-          "sync",
-          "publish",
-          "ready",
-          "review",
-          "merge",
-          "cleanup",
-        ].includes(String((s.pending as Record<string, unknown>).kind)) ||
-        typeof (s.pending as Record<string, unknown>).laneId !== "string")
-    )
-      throw 0;
-    if (object(s.pending)) {
-      const p = s.pending;
-      if (p.before !== undefined && typeof p.before !== "string") throw 0;
-      for (const key of ["scopeDigest", "pushDigest"]) {
-        if (
-          p[key] !== undefined &&
-          (typeof p[key] !== "string" ||
-            !/^[a-f0-9]{64}$/.test(p[key] as string))
-        )
-          throw 0;
-      }
-      if (
-        p.priorTip !== undefined &&
-        p.priorTip !== null &&
-        (typeof p.priorTip !== "string" ||
-          !/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(p.priorTip))
-      )
-        throw 0;
-      if (
-        p.rejectionStatus !== undefined &&
-        (typeof p.rejectionStatus !== "number" ||
-          ![401, 403, 404, 422].includes(p.rejectionStatus))
-      )
-        throw 0;
-      if (
-        p.mergeStrategy !== undefined &&
-        !["merge", "squash", "rebase"].includes(String(p.mergeStrategy))
-      )
-        throw 0;
-      if (p.operationId !== undefined && typeof p.operationId !== "string")
-        throw 0;
-      if (p.publication !== undefined && !publication(p.publication)) throw 0;
-      if (p.receipt !== undefined && !receipt(p.receipt)) throw 0;
-      if (
-        p.target !== undefined &&
-        (!object(p.target) ||
-          typeof p.target.ref !== "string" ||
-          typeof p.target.sha !== "string")
-      )
-        throw 0;
+    // Version 1 kept one journal for the whole repository. It moves to the track it names.
+    if (s.pending !== undefined) {
+      if (s.version !== 1 || !pendingOperation(s.pending)) throw 0;
+      const lane = lanes[s.pending.laneId];
+      if (!lane || lane.pending) throw 0;
+      lane.pending = s.pending;
     }
-    return {
-      version: 1,
-      lanes,
-      ...(s.pending === undefined ? {} : { pending: s.pending as Pending }),
-    };
+    return { version: 2, lanes };
   } catch {
     throw new LanesError(
       "INVALID_STATE",
@@ -257,60 +242,96 @@ export class Store {
       db?.close();
     }
   }
-  async locked<T>(
-    fn: (state: State, save: () => void) => Promise<T>,
+  // Holds one lock per name for a whole operation. Names are taken in order, so two commands
+  // that need the same pair cannot wait for each other.
+  async holding<T>(
+    names: string[],
+    fn: () => Promise<T>,
+    waitMs = 10000,
   ): Promise<T> {
     checkCancelled(this.signal);
-    safe(this.dir);
-    mkdirSync(this.dir, { recursive: true });
-    safe(this.dir);
+    const [name, ...rest] = [...new Set(names)].sort();
+    if (name === undefined) return fn();
+    if (!/^[a-z0-9.-]+$/.test(name))
+      throw new LanesError("lane_state", "Track ID must be a lowercase slug");
+    this.prepare();
+    const locks = join(this.dir, "locks");
+    safe(locks);
+    mkdirSync(locks, { recursive: true });
+    const file = join(locks, `${name}.sqlite`);
+    safe(file);
+    const lock = new Database(file, { create: true });
+    let held = false;
+    try {
+      lock.exec("PRAGMA busy_timeout=0");
+      const deadline = Date.now() + waitMs;
+      while (!held) {
+        checkCancelled(this.signal);
+        try {
+          lock.exec("BEGIN IMMEDIATE");
+          held = true;
+        } catch (e) {
+          if (!busy(e)) throw e;
+          if (Date.now() >= deadline)
+            throw new LanesError(
+              "LOCK_TIMEOUT",
+              `Timed out waiting for another command to finish with ${name}`,
+            );
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      }
+      return await this.holding(rest, fn, waitMs);
+    } finally {
+      if (held) lock.exec("ROLLBACK");
+      lock.close();
+    }
+  }
+  // Changes the newest state. Runs without waiting on anything else, so commands on other
+  // tracks are held up only for the write. A change that throws writes nothing.
+  update(change: (state: State) => void): State {
+    checkCancelled(this.signal);
+    this.prepare();
     safe(this.lock);
     safe(this.file);
     const mutex = new Database(this.lock, { create: true });
     let held = false;
     try {
-      mutex.exec("PRAGMA busy_timeout=0");
-      const deadline = Date.now() + 10000;
-      while (!held) {
-        checkCancelled(this.signal);
-        try {
-          mutex.exec("BEGIN IMMEDIATE");
-          held = true;
-        } catch (e) {
-          if (!String(e).includes("locked") && !String(e).includes("busy"))
-            throw e;
-          if (Date.now() >= deadline)
-            throw new LanesError(
-              "LOCK_TIMEOUT",
-              "Timed out waiting for state lock",
-            );
-          await new Promise((r) => setTimeout(r, 25));
-        }
+      mutex.exec("PRAGMA busy_timeout=10000");
+      try {
+        mutex.exec("BEGIN IMMEDIATE");
+        held = true;
+      } catch (e) {
+        if (!busy(e)) throw e;
+        throw new LanesError("LOCK_TIMEOUT", "Timed out waiting for state lock");
       }
       const state = this.read();
-      const save = () => {
-        checkCancelled(this.signal);
-        const db = new Database(this.file, { create: true });
-        try {
-          db.exec("PRAGMA synchronous=FULL");
-          db.exec(
-            "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
-          );
-          const value = JSON.stringify(state);
-          decode(value);
-          db.exec("BEGIN IMMEDIATE");
-          db.query(
-            "INSERT INTO state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
-          ).run(value);
-          db.exec("COMMIT");
-        } finally {
-          db.close();
-        }
-      };
-      return await fn(state, save);
+      change(state);
+      const value = JSON.stringify(state);
+      decode(value);
+      const db = new Database(this.file, { create: true });
+      try {
+        db.exec("PRAGMA synchronous=FULL");
+        db.exec(
+          "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
+        );
+        db.exec("BEGIN IMMEDIATE");
+        db.query(
+          "INSERT INTO state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+        ).run(value);
+        db.exec("COMMIT");
+      } finally {
+        db.close();
+      }
+      return state;
     } finally {
       if (held) mutex.exec("ROLLBACK");
       mutex.close();
     }
   }
+  private prepare(): void {
+    safe(this.dir);
+    mkdirSync(this.dir, { recursive: true });
+    safe(this.dir);
+  }
 }
+const busy = (e: unknown) => /locked|busy/i.test(String(e));

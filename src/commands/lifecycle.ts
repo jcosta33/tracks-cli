@@ -7,13 +7,14 @@ import {
   assertCheckout,
   assertOwner,
   assertRemote,
+  assertSettled,
   begin,
   complete,
   currentTarget,
   laneFor,
 } from "./context";
 import { LanesError } from "../runtime";
-import { Lane, Pending } from "../platform/state";
+import { Lane, Pending, State } from "../platform/state";
 const fail = (s: string): never => {
   throw new LanesError("lane_state", s);
 };
@@ -32,6 +33,25 @@ function destination(path: string): string {
     fail("Worktree destination has a symlink ancestor");
   return absolute;
 }
+// Checked early for a clear refusal, and again on the newest state while reserving.
+function assertReservable(
+  ctx: Context,
+  state: State,
+  wanted: Pick<Lane, "id" | "branch" | "path">,
+): void {
+  if (Object.hasOwn(state.lanes, wanted.id))
+    fail("Track ID is already reserved");
+  const lanes = Object.values(state.lanes);
+  if (lanes.filter((l) => l.phase === "active").length >= ctx.config.maxActive)
+    fail("Active track limit reached");
+  if (
+    lanes.some(
+      (l) =>
+        l.branch === wanted.branch || resolve(l.path) === resolve(wanted.path),
+    )
+  )
+    fail("Branch or path belongs to another track");
+}
 async function fetchBase(ctx: Context, lane: Lane): Promise<void> {
   if (
     !ctx.host ||
@@ -40,12 +60,15 @@ async function fetchBase(ctx: Context, lane: Lane): Promise<void> {
     return;
   const remote = await assertRemote(ctx, false);
   if (ctx.options.dryRun) return;
-  await ctx.git.exec([
-    "fetch",
-    "--no-tags",
-    remote,
-    `+refs/heads/${ctx.config.base}:refs/remotes/${remote}/${ctx.config.base}`,
-  ]);
+  // Git refuses two fetches that update the same ref at once.
+  await ctx.exclusive("fetch", () =>
+    ctx.git.exec([
+      "fetch",
+      "--no-tags",
+      remote,
+      `+refs/heads/${ctx.config.base}:refs/remotes/${remote}/${ctx.config.base}`,
+    ]),
+  );
 }
 export async function status(ctx: Context) {
   const lanes = [];
@@ -86,31 +109,29 @@ export async function status(ctx: Context) {
       error,
     });
   }
-  return { lanes, pending: ctx.state.pending };
+  return {
+    lanes,
+    pending: lanes.flatMap((lane) => (lane.pending ? [lane.pending] : [])),
+  };
 }
 export async function open(ctx: Context, id: string, parent?: string) {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
     fail("Track ID must be a lowercase slug");
-  if (Object.hasOwn(ctx.state.lanes, id)) fail("Track ID is already reserved");
-  if (ctx.state.pending) fail("An operation requires recovery");
   const owner = await actorFor(ctx.git, ctx.options.actor);
   if (ctx.config.owners.length && !ctx.config.owners.includes(owner))
     fail("Actor is not an authorized owner");
-  if (
-    Object.values(ctx.state.lanes).filter((x) => x.phase === "active").length >=
-    ctx.config.maxActive
-  )
-    fail("Active track limit reached");
   if (parent) {
     if (!ctx.config.allowStacking) fail("Stacking is disabled");
     const p = laneFor(ctx, parent);
     active(p);
+    assertSettled(p);
     await assertCheckout(ctx, p, true);
   }
   const branch = ctx.config.branchPrefix + id;
   if ((await ctx.git.run(["check-ref-format", "--branch", branch])).code !== 0)
     fail("Invalid branch name");
   const path = destination(resolve(ctx.git.root, ctx.config.worktreeRoot, id));
+  assertReservable(ctx, ctx.state, { id, branch, path });
   const branchCheck = await ctx.git.run([
     "show-ref",
     "--verify",
@@ -141,11 +162,13 @@ export async function open(ctx: Context, id: string, parent?: string) {
   const plan = { action: "open", id, branch, path, owner, target: lane.target };
   if (ctx.options.dryRun) return { ...plan, dryRun: true };
   ctx.state.lanes[id] = lane;
-  begin(ctx, { kind: "open", laneId: id, target: lane.target });
+  begin(ctx, { kind: "open", laneId: id, target: lane.target }, (newest) =>
+    assertReservable(ctx, newest, lane),
+  );
   await ctx.git.exec(["worktree", "add", "-b", branch, path, lane.target.sha]);
   if ((await assertCheckout(ctx, lane, true)) !== lane.target.sha)
     fail("Created checkout has unexpected head");
-  complete(ctx);
+  complete(ctx, lane);
   return plan;
 }
 export async function claim(ctx: Context, id: string) {
@@ -163,26 +186,15 @@ export async function claim(ctx: Context, id: string) {
   }
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))
     fail("Track ID must be a lowercase slug");
-  if (ctx.state.pending) fail("An operation requires recovery");
   const owner = await actorFor(ctx.git, ctx.options.actor);
   if (ctx.config.owners.length && !ctx.config.owners.includes(owner))
     fail("Actor is not an authorized owner");
-  if (
-    Object.values(ctx.state.lanes).filter((l) => l.phase === "active").length >=
-    ctx.config.maxActive
-  )
-    fail("Active track limit reached");
   const branch = ctx.config.branchPrefix + id;
   if ((await ctx.git.run(["check-ref-format", "--branch", branch])).code !== 0)
     fail("Invalid branch name");
   const path = destination(resolve(ctx.config.worktreeRoot, id));
   if (path === resolve(ctx.git.root)) fail("Cannot claim primary checkout");
-  if (
-    Object.values(ctx.state.lanes).some(
-      (l) => l.branch === branch || resolve(l.path) === path,
-    )
-  )
-    fail("Branch or path belongs to another track");
+  assertReservable(ctx, ctx.state, { id, branch, path });
   const trees = await ctx.git.worktrees();
   const matching = trees.filter(
     (w) => resolve(w.path) === path || w.branch === `refs/heads/${branch}`,
@@ -218,14 +230,13 @@ export async function claim(ctx: Context, id: string) {
   };
   if (ctx.options.dryRun) return { ...result, dryRun: true };
   ctx.state.lanes[id] = lane;
-  ctx.save();
+  ctx.save(id, (newest) => assertReservable(ctx, newest, lane));
   return result;
 }
 export async function sync(ctx: Context, id: string) {
   const lane = laneFor(ctx, id);
   active(lane);
   await assertOwner(ctx, lane);
-  if (ctx.state.pending) fail("An operation requires recovery");
   const before = await assertCheckout(ctx, lane, true);
   await fetchBase(ctx, lane);
   const target = await currentTarget(ctx, lane);
@@ -260,7 +271,7 @@ export async function sync(ctx: Context, id: string) {
   )
     lane.reviews = [];
   lane.target = target;
-  complete(ctx);
+  complete(ctx, lane);
   return { ...result, head };
 }
 export async function cleanup(ctx: Context, id: string) {
@@ -269,7 +280,6 @@ export async function cleanup(ctx: Context, id: string) {
   if (lane.phase !== "merged" || !lane.merged)
     fail("Track has no recorded merge");
   await assertOwner(ctx, lane);
-  if (ctx.state.pending) fail("An operation requires recovery");
   if (activeDescendants(ctx, id).length)
     fail("Active dependent tracks prevent cleanup");
   const head = await assertCheckout(ctx, lane, true);
@@ -286,18 +296,12 @@ export async function cleanup(ctx: Context, id: string) {
   )
     fail("Worktree removal incomplete");
   lane.phase = "cleaned";
-  complete(ctx);
+  complete(ctx, lane);
   return result;
 }
 export async function recoverLocal(ctx: Context, pending: Pending) {
   const lane = laneFor(ctx, pending.laneId);
   await assertOwner(ctx, lane);
-  if (
-    !ctx.state.pending ||
-    ctx.state.pending.kind !== pending.kind ||
-    ctx.state.pending.laneId !== pending.laneId
-  )
-    fail("Pending operation changed");
   const result = { action: "recover", kind: pending.kind, id: lane.id };
   if (pending.kind === "open") {
     const wt = (await ctx.git.worktrees()).find(
@@ -334,14 +338,14 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
         await ctx.git.exec(["worktree", "add", lane.path, lane.branch]);
         if ((await assertCheckout(ctx, lane, true)) !== pending.target?.sha)
           fail("Attached checkout differs from reservation");
-        complete(ctx);
+        complete(ctx, lane);
         return { ...result, disposition: "completed" };
       }
       if (ctx.options.dryRun)
         return { ...result, dryRun: true, disposition: "abandoned" };
       lane.phase = "cleaned";
     }
-    if (!ctx.options.dryRun) complete(ctx);
+    if (!ctx.options.dryRun) complete(ctx, lane);
     return { ...result, disposition: wt ? "completed" : "abandoned" };
   }
   if (pending.kind === "sync") {
@@ -352,7 +356,7 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
       head === pending.before &&
       !(await ctx.git.isAncestor(pending.target.sha, head))
     ) {
-      if (!ctx.options.dryRun) complete(ctx);
+      if (!ctx.options.dryRun) complete(ctx, lane);
       return { ...result, disposition: "aborted" };
     }
     if (
@@ -363,7 +367,7 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
     if (!ctx.options.dryRun) {
       lane.target = pending.target;
       lane.reviews = [];
-      complete(ctx);
+      complete(ctx, lane);
     }
     return { ...result, disposition: "completed" };
   }
@@ -376,7 +380,7 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
     if (wt) {
       if ((await assertCheckout(ctx, lane, true)) !== pending.before)
         fail("Cleanup checkout changed");
-      if (!ctx.options.dryRun) complete(ctx);
+      if (!ctx.options.dryRun) complete(ctx, lane);
       return { ...result, disposition: "untouched" };
     }
     if (existsSync(lane.path)) fail("Cleanup path still exists");
@@ -384,7 +388,7 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
     if (branch !== pending.before) fail("Cleanup branch changed");
     if (!ctx.options.dryRun) {
       lane.phase = "cleaned";
-      complete(ctx);
+      complete(ctx, lane);
     }
     return { ...result, disposition: "completed" };
   }

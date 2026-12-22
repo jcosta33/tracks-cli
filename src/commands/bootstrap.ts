@@ -102,7 +102,7 @@ export async function initialize(
     };
   };
   if (options.dryRun) return perform();
-  return new Store(git.commonDir, git.signal).locked(async () => perform());
+  return new Store(git.commonDir, git.signal).holding(["shared.init"], perform);
 }
 export type DoctorAdapters = {
   host(config: Config): Host | undefined;

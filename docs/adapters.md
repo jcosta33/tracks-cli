@@ -32,18 +32,15 @@ leaves the board to GitHub.
 
 These are differences in Tracks' core. More commands alone would not fix them.
 
-1. **One pending operation stops every track.** State holds a single journal, and each command
-   holds one lock while it talks to GitHub. Sourdaw runs many lanes at once. Journals and locks
-   need to be per track.
-2. **Any movement of the base voids an approval.** Tracks binds a review to the base commit and
+1. **Any movement of the base voids an approval.** Tracks binds a review to the base commit and
    merges only on that commit. Sourdaw's ruleset is non-strict, and its `main` moves many times a
    day, so a reviewed change would rarely stay mergeable. Policy needs a mode that binds approval
    to the head and patch and lets GitHub decide mergeability.
-3. **Policy is read from a local branch.** Every worktree can move that ref or change
+2. **Policy is read from a local branch.** Every worktree can move that ref or change
    `lanes.policyRef`. Sourdaw reads its rules from the commit GitHub reports for `main`.
-4. **One identity does everything.** Sourdaw opens and merges as an author App, reviews as a
+3. **One identity does everything.** Sourdaw opens and merges as an author App, reviews as a
    reviewer App and claims issues as a user, each with its own narrow token.
-5. **Branch and folder names are fixed.** Tracks uses one prefix plus the track ID. Sourdaw uses
+4. **Branch and folder names are fixed.** Tracks uses one prefix plus the track ID. Sourdaw uses
    `<type>/<issue>/<slug>` and has many lanes already open, which must be adopted in place.
 
 ## Command map
@@ -58,7 +55,7 @@ These are differences in Tracks' core. More commands alone would not fix them.
 | `review:prepare`, `review:publish` | `review` | Partial: needs a bundle on disk and findings on changed lines |
 | `review:repair`, `review:confirm` | `review repair`, `review confirm` | To port |
 | `deliver` | `readiness`, `merge` | Partial: needs the manual test report, check provenance, a receipt and issue completion |
-| `deliver --recover-lock`, `review:publish:recover` | `recover` | Partial: needs per-track journals |
+| `deliver --recover-lock`, `review:publish:recover` | `recover` | Ported. A lock ends with the command that held it, so there is no lock to recover. |
 | `lane:cleanup`, `lane:remove`, `lane:strand`, `lane:prune` | `cleanup` | Partial: needs abandoned work, artifact pruning and a scheduled run |
 | `branch:prune`, `pr:supersede`, `pr:retire` | `prune`, `supersede`, `retire` | To port |
 | `ruleset:harden` | `readiness`, `merge` | Partial: both refuse an unprotected base. Changing repository settings stays a manual step. |
