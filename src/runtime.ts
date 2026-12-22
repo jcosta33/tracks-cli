@@ -13,6 +13,8 @@ export type Options = {
   actor?: string;
   dryRun?: boolean;
   signal?: AbortSignal;
+  // How long opening a track waits for the newest base.
+  fetchLimitMs?: number;
   onProgress?: (event: { step: string; laneId?: string }) => void;
 };
 export function checkCancelled(signal?: AbortSignal): void {

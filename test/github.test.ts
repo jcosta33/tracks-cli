@@ -37,6 +37,21 @@ describe('GitHub adapter', () => {
       await expect(silent(AbortSignal.timeout(50)).request('user')).rejects.toMatchObject({ code: 'CANCELLED' });
     } finally { server.stop(true); }
   });
+  test('a read that fails for a moment is repeated, a write is not', async () => {
+    const calls: string[] = [];
+    const busy = (failures: number, status = 503) => client((_url, init) => {
+      calls.push(init.method!);
+      return calls.length > failures ? { ok: true } : new Response('', { status });
+    });
+    expect(await busy(2).request('user')).toEqual({ ok: true });
+    calls.length = 0;
+    await expect(busy(1).request('repos/acme/repo/issues?x=1', 'POST', {})).rejects.toThrow('(HTTP 503): POST repos/acme/repo/issues');
+    expect(calls).toEqual(['POST']);
+    calls.length = 0;
+    await expect(busy(1, 500).request('user')).rejects.toThrow('HTTP 500');
+    await expect(busy(9).request('user')).rejects.toThrow('HTTP 503');
+    expect(calls).toHaveLength(4);
+  });
   test('creates a draft and confirms identity', async () => {
     let body: unknown;
     const gh = client((url, init) => {

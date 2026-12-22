@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { run } from "../src/core";
 import { parseConfig } from "../src/platform/config";
 import { approve, scenario, signature } from "./hosting";
 
@@ -23,6 +24,36 @@ for (const strategy of ["merge", "squash"] as const)
         "elsewhere.txt",
       ]);
     }), 120000);
+
+test("a new track starts from the newest base, or says why not", () =>
+  scenario("squash", "", async ({ as, git, repo, bare, moveBase }) => {
+    // Somebody else moves the base, and this repository has not heard of it.
+    const old = git(repo, "rev-parse", "origin/main");
+    const tip = await moveBase();
+    git(repo, "update-ref", "refs/remotes/origin/main", old);
+    const second = await as({ kind: "open", id: "second" });
+    expect(second.target.sha).toBe(tip);
+    expect(second.note).toBeUndefined();
+    git(repo, "init", "-q", "--bare", `${bare}-empty`);
+    git(repo, "remote", "set-url", "origin", `${bare}-empty`);
+    const third = await as({ kind: "open", id: "third" });
+    expect(third.target.sha).toBe(tip);
+    expect(third.note).toContain("last known one");
+    git(repo, "remote", "set-url", "origin", bare);
+    git(repo, "config", "remote.origin.uploadpack", "sleep 15;");
+    const started = Date.now();
+    try {
+      const fourth: any = await run(
+        { kind: "open", id: "fourth" },
+        { cwd: repo, actor: "owner", fetchLimitMs: 1500 },
+      );
+      expect(fourth.note).toContain("did not answer in time");
+      expect(Date.now() - started).toBeLessThan(14000);
+    } finally {
+      // Windows cannot remove the folder while the silent remote still runs in it.
+      if (process.platform === "win32") await Bun.sleep(started + 17000 - Date.now());
+    }
+  }), 120000);
 
 test("a landed result that is not the reviewed change is refused", () =>
   scenario("squash", "requireCurrentBase=false\n", async ({ as, moveBase, host }) => {

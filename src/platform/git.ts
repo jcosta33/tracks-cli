@@ -50,6 +50,12 @@ async function command(
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
+    // Something Git started, such as SSH, can outlive it and would keep this process waiting.
+    const letGo = () => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+    };
+    signal?.addEventListener("abort", letGo);
     child.stdout.on("data", (data: Buffer) => out.push(data));
     child.stderr.on("data", (data: Buffer) => err.push(data));
     child.on("error", (e) =>
@@ -61,13 +67,14 @@ async function command(
             }),
       ),
     );
-    child.on("close", (code) =>
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", letGo);
       resolve({
         code: code ?? 1,
         out: Buffer.concat(out),
         err: Buffer.concat(err).toString("utf8"),
-      }),
-    );
+      });
+    });
   });
 }
 // Commands that change nothing before they hold the lock they need.
