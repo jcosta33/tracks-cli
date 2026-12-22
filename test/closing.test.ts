@@ -203,6 +203,7 @@ test("a local track retires without a host, but not under its children", async (
     spawnSync("git", ["init", "-q", "-b", "main", cwd]);
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.test");
+    git("config", "core.autocrlf", "false");
     await writeFile(join(cwd, "lanes.toml"), 'version=1\nbase="main"\n');
     git("add", ".");
     git("commit", "-qm", "policy");
