@@ -519,11 +519,14 @@ review = "In review"
   `--milestone` and `--to ready|backlog`. It refuses labels and milestones that do not exist, and a
   title that an open issue already has.
 - `tracks issue edit NUMBER --edits '[{"from":"- [ ] Import","to":"- [x] Import"}]'` changes the text.
-  Each `from` must be there exactly once.
+  Each `from` must be there exactly once. Text that is already as `to` says is left alone.
 - `tracks issue close NUMBER --by NUMBER` or `--reason TEXT` closes an issue as not planned and says
   why. It refuses while somebody holds a claim.
 
-After an interruption, run the same command again. Each one finds what it already did.
+After an interruption, repeat a release, handback, edit or close. It finishes what is missing. An edit
+that only removes text cannot tell, and says that the text is not there. A repeated `file` refuses when
+the issue is there. An interrupted claim leaves its comment on the issue: release it with the token
+from that comment.
 
 Closing or reopening an issue ends its claims. The token in `GH_TOKEN` needs write access to
 issues. Without `claimants`, repository owners, members and collaborators can claim. List them

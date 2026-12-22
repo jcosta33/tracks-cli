@@ -98,7 +98,7 @@ export async function issue(
       tracker,
       command.issue,
       command,
-      describe(activeClaims(await tracker.events(command.issue), settings)),
+      (events) => describe(activeClaims(events, settings)),
       options,
     );
   if (command.action === "show") {
@@ -298,7 +298,7 @@ async function releaseIssue(
     )
       throw new LanesError(
         "RELEASE_INCOMPLETE",
-        `Releasing claim comment ${claim.commentId} was not confirmed; run the same release again`,
+        `Releasing claim comment ${claim.commentId} was not confirmed; run the same ${action} again`,
         { issue: id, token },
       );
   }
@@ -310,7 +310,12 @@ async function releaseIssue(
       statusChanged: false,
       ...(note ? { note } : {}),
     });
-    if (!now.open || !now.state || !from.includes(now.state)) return kept();
+    if (!now.open || !now.state || !from.includes(now.state))
+      return kept(
+        action === "handback" && now.state !== to
+          ? `Issue ${id} is ${statusOf(now)}, so its status and labels were left alone`
+          : undefined,
+      );
     // Read the claims after the status. A claim that made the issue active is then visible.
     const current = currentClaims(await tracker.events(id), config);
     const holders = current.filter((c) => !c.released);

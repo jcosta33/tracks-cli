@@ -198,6 +198,10 @@ test("filing checks everything first and never files twice", async () => {
   github.before = (call) =>
     call === "STATUS" ? new Response("", { status: 502 }) : undefined;
   await expect(file({ to: "backlog" })).rejects.toThrow("Issue 50 is filed");
+  await expect(file({ to: "backlog" })).rejects.toThrow("not backlog yet");
+  github.items.clear();
+  github.before = () => new Response("", { status: 422 });
+  await expect(file()).rejects.toThrow("HTTP 422");
 });
 
 test("edits need text that is there once", async () => {
@@ -214,6 +218,16 @@ test("edits need text that is there once", async () => {
   expect(github.writes).toEqual([]);
   await edit(both);
   expect(item.body).toBe("- [ ] $& one\n- [x] two\n");
+
+  // A lost answer, then the same command again.
+  const grow = [{ from: "two\n", to: "two\n- [ ] three\n" }, { from: "[x]", to: "[X]" }];
+  github.before = () => {
+    item.body = "- [ ] $& one\n- [X] two\n- [ ] three\n";
+    return new Response("", { status: 502 });
+  };
+  await expect(edit(grow)).rejects.toMatchObject({ code: "EDIT_UNKNOWN" });
+  expect(await edit(grow)).toMatchObject({ changed: false });
+  await expect(edit([{ from: "gone", to: "" }])).rejects.toThrow("not in issue");
 });
 
 test("closing says why and respects a claim", async () => {
@@ -228,6 +242,8 @@ test("closing says why and respects a claim", async () => {
   github.before = (call) =>
     call === "PATCH /issues/7" ? new Response("", { status: 502 }) : undefined;
   await expect(close({ by: "8", reason: "Same\ncause" })).rejects.toThrow("502");
+  // Whoever closes need not be one whose claims count.
+  item.timeline[0]!.author_association = "NONE";
   github.before = () => {};
   expect(await close({ by: "8", reason: "Same\ncause" })).toMatchObject({ changed: true });
   expect(item).toMatchObject({ open: false, reason: "not_planned" });
@@ -255,6 +271,9 @@ test("a delivered issue is handed back with its claim, status and label", async 
   expect(item.status).toBe(0);
   expect(new Set(item.labels)).toEqual(new Set(["tracking"]));
   expect(item.timeline[0]!.body).toContain("Released with");
+  // Somebody moved it already, which is theirs to decide.
+  Object.assign(item, { status: 1, labels: [], timeline: claimed() });
+  expect(await handback()).toMatchObject({ statusChanged: false, note: expect.stringContaining("left alone") });
   item.open = false;
   await expect(handback()).rejects.toThrow("nothing to hand back");
 });

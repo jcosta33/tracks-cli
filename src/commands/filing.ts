@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Options } from "../runtime";
 import { LanesError } from "../runtime";
-import type { Issue, Tracker } from "../ports/tracker";
+import type { Issue, IssueEvent, Tracker } from "../ports/tracker";
 
 const usage = (message: string): never => {
   throw new LanesError("USAGE", message);
@@ -54,18 +54,25 @@ export async function fileIssue(tracker: Tracker, input: FileOptions, options: O
       ? undefined
       : known([input.milestone], await tracker.openMilestones(), "open milestone")[0];
   const twin = (await tracker.openIssues()).find((i) => same(i.title, title));
-  if (twin)
+  if (twin) {
+    // It may be somebody else's, so its status is theirs to change.
+    const state = to === undefined ? to : (await tracker.read(twin.id)).state;
     throw new LanesError(
       "ALREADY_FILED",
-      `Issue ${twin.id} is open and has this title: ${twin.url}`,
+      `Issue ${twin.id} is open and has this title: ${twin.url}${state === to ? "" : `. It is not ${to} yet; if you filed it, set that by hand`}`,
       twin,
     );
+  }
   const draft = { title, body, labels, ...(milestone ? { milestone } : {}) };
   if (options.dryRun) return { dryRun: true, action: "file", ...draft, to };
   let id: string;
   try {
     id = await tracker.create(draft);
   } catch (e) {
+    const status =
+      e instanceof LanesError ? (e.details as { status?: number })?.status : undefined;
+    // The service refused, so there is no issue.
+    if (status !== undefined && status < 500) throw e;
     throw new LanesError(
       "FILING_UNKNOWN",
       `The issue may or may not have been filed (${reasonOf(e)}). Run the same command again: it refuses when the issue is there`,
@@ -116,19 +123,34 @@ export async function editIssue(
   const lines = (text: string) => text.replace(/\r\n/g, "\n");
   const before = await tracker.body(id);
   let body = lines(before);
+  let changed = false;
   for (const [i, edit] of (list as { from: string; to: string }[]).entries()) {
-    const [head, tail, ...more] = body.split(lines(edit.from));
-    if (tail === undefined || more.length)
+    const [from, to] = [lines(edit.from), lines(edit.to)];
+    const count = (text: string) => body.split(text).length - 1;
+    const found = count(from);
+    // A repeat finds its own text. Where the new text holds the old one, both are there then.
+    if (to && count(to) === 1 && (to.includes(from) || !found)) continue;
+    if (found !== 1)
       throw new LanesError(
         "EDIT_BLOCKED",
-        `The text of edit ${i + 1} is ${more.length ? "more than once" : "not"} in issue ${id}; nothing was changed`,
+        `The text of edit ${i + 1} is ${found ? "more than once" : "not"} in issue ${id}; nothing was changed`,
       );
-    body = head + lines(edit.to) + tail;
+    body = body.split(from).join(to);
+    changed = true;
   }
   if (!body.trim()) usage("The edits leave an empty body");
-  if (options.dryRun) return { dryRun: true, action: "edit", id, body };
-  await tracker.setBody(id, body, before);
-  return { action: "edit", id, body };
+  if (options.dryRun) return { dryRun: true, action: "edit", id, changed, body };
+  if (changed)
+    try {
+      await tracker.setBody(id, body, before);
+    } catch (e) {
+      if (e instanceof LanesError && e.code === "TRACKER_STATE") throw e;
+      throw new LanesError(
+        "EDIT_UNKNOWN",
+        `The edit of issue ${id} may or may not have been stored (${reasonOf(e)}); look at the issue, then run the same command again if text is missing`,
+      );
+    }
+  return { action: "edit", id, changed, body };
 }
 
 // Ends an issue that nobody will finish. Finished work closes its issue when it lands.
@@ -136,7 +158,7 @@ export async function closeIssue(
   tracker: Tracker,
   id: string,
   input: { by?: string; reason?: string },
-  claims: string,
+  claimsIn: (events: IssueEvent[]) => string,
   options: Options,
 ) {
   const reason = input.reason?.trim().replace(/\s*\n\s*/g, " ");
@@ -144,6 +166,8 @@ export async function closeIssue(
   if (input.by === id) usage("An issue cannot replace itself");
   const found = await tracker.read(id);
   if (!found.open) return { action: "close", issue: found, changed: false };
+  const events = await tracker.events(id);
+  const claims = claimsIn(events);
   if (claims)
     throw new LanesError("CLAIM_BLOCKED", `Somebody works on issue ${id}: ${claims}`);
   let other: Issue | undefined;
@@ -153,9 +177,9 @@ export async function closeIssue(
     .join(" ");
   if (options.dryRun) return { dryRun: true, action: "close", issue: found, comment };
   // A repeat after an interruption finds the comment it left.
-  const said = (await tracker.events(id)).some(
-    (e) => e.kind === "comment" && e.eligible && e.body.trimEnd() === comment,
-  );
+  const said = events
+    .slice(events.findLastIndex((e) => e.kind !== "comment") + 1)
+    .some((e) => e.kind === "comment" && e.body.trimEnd() === comment);
   if (!said) await tracker.comment(id, comment);
   await tracker.close(id, "dropped");
   return { action: "close", issue: await tracker.read(id), changed: true };

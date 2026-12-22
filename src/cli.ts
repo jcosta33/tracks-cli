@@ -192,6 +192,8 @@ function parse(args: string[]): {
     for (const k of flags.keys())
       if (!globals.has(k) && !issueOptions[action].includes(k))
         throw new LanesError("USAGE", `Option --${k} is not valid for issue ${action}`);
+    if (action === "handback" && labels.length > 1)
+      throw new LanesError("USAGE", "issue handback takes one --label");
     if (["release", "handback"].includes(action) && !flags.has("claim"))
       throw new LanesError("USAGE", `issue ${action} needs --claim TOKEN`);
     return {
