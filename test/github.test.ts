@@ -62,7 +62,7 @@ describe('GitHub adapter', () => {
   test('maps non-success checks conservatively using exact SHA', async () => {
     const paths: string[] = [];
     const gh = client(url => { paths.push(url.pathname + url.search); return url.pathname.endsWith('/check-runs') ? { check_runs: [{ name: 'ok', head_sha: A, status: 'completed', conclusion: 'success' }, { name: 'bad', head_sha: A, status: 'completed', conclusion: 'neutral' }, { name: 'wait', head_sha: A, status: 'queued', conclusion: null }] } : { sha: A, statuses: [{ context: 'legacy', state: 'error' }] }; });
-    expect(await gh.checks(A)).toEqual([{ name: 'ok', source: 'check-run', state: 'pass' }, { name: 'bad', source: 'check-run', state: 'fail' }, { name: 'wait', source: 'check-run', state: 'pending' }, { name: 'legacy', source: 'status', state: 'fail' }]);
+    expect(await gh.checks(A)).toEqual([{ name: 'ok', source: 'check-run', state: 'pass' }, { name: 'bad', source: 'check-run', state: 'fail', reason: 'neutral' }, { name: 'wait', source: 'check-run', state: 'pending' }, { name: 'legacy', source: 'status', state: 'fail', reason: 'error' }]);
     expect(paths.every(p => p.includes(A))).toBe(true); expect(paths[0]).toContain('filter=latest');
   });
   test('merge requires strict protection and sends expected SHA', async () => {

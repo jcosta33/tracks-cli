@@ -6,6 +6,7 @@ import type {
   Finding,
   Host,
   HostedCheck,
+  HostedComment,
   HostedReview,
   Label,
   MergeStrategy,
@@ -399,6 +400,26 @@ export class GitHub implements Host {
       throw new LanesError("github_response", "GitHub pull identity mismatch");
     return p;
   }
+  async openPullsOn(branch: string): Promise<number[]> {
+    const found = new Set<number>();
+    for (const query of [
+      `head=${enc(`${this.owner}:${branch}`)}`,
+      `base=${enc(branch)}`,
+    ])
+      for (const entry of await this.pages(
+        `${this.root}/pulls?state=open&${query}`,
+      ))
+        found.add(number(object(entry).number));
+    return [...found];
+  }
+  async close(n: number): Promise<void> {
+    await this.request(`${this.root}/pulls/${number(n)}`, "PATCH", {
+      state: "closed",
+    });
+    const closed = await this.pull(n);
+    if (closed.state !== "closed" || closed.merged)
+      throw new LanesError("github_identity", "The pull request could not be closed");
+  }
   async publish(input: {
     branch: string;
     base: string;
@@ -513,6 +534,12 @@ export class GitHub implements Host {
       return { number: number(m.number), title: string(m.title) };
     });
   }
+  async milestoneNumber(title: string): Promise<number> {
+    const found = (await this.milestones()).find((m) => m.title === title);
+    if (!found)
+      throw new LanesError("github_identity", "The milestone is no longer open");
+    return found.number;
+  }
   async openMilestones(): Promise<string[]> {
     return (await this.milestones()).map((m) => m.title);
   }
@@ -526,12 +553,9 @@ export class GitHub implements Host {
     for (const name of change.remove)
       await this.request(`${issue}/labels/${enc(name)}`, "DELETE");
     if (change.milestone !== undefined) {
-      const found = (await this.milestones()).find(
-        (m) => m.title === change.milestone,
-      );
-      if (!found)
-        throw new LanesError("github_identity", "The milestone is no longer open");
-      await this.request(issue, "PATCH", { milestone: found.number });
+      await this.request(issue, "PATCH", {
+        milestone: await this.milestoneNumber(change.milestone),
+      });
     }
     const now = await this.pullText(n);
     const has = (name: string) =>
@@ -622,6 +646,23 @@ export class GitHub implements Host {
       return this.credential.login;
     }
     return string(object(await this.request("user")).login);
+  }
+  async comments(n: number): Promise<HostedComment[]> {
+    const entries = await this.pages(`${this.root}/issues/${number(n)}/comments`);
+    return entries.map((raw) => {
+      const c = object(raw);
+      return {
+        ...(c.user == null ? {} : { author: string(object(c.user).login) }),
+        body: c.body == null ? "" : text(c.body),
+      };
+    });
+  }
+  async comment(n: number, body: string): Promise<void> {
+    const written = object(
+      await this.request(`${this.root}/issues/${number(n)}/comments`, "POST", { body }),
+    );
+    if (text(written.body) !== body)
+      throw new LanesError("github_identity", "The comment could not be verified");
   }
   private async graphql(query: string, variables: Obj, what: string): Promise<Obj> {
     const result = object(
@@ -871,6 +912,13 @@ export class GitHub implements Host {
               : conclusion === "success"
                 ? ("pass" as const)
                 : ("fail" as const),
+          ...(status === "completed" && conclusion !== "success"
+            ? { reason: String(conclusion) }
+            : {}),
+          ...(r.app == null ? {} : { app: string(object(r.app).slug) }),
+          ...(status !== "completed" && typeof r.started_at === "string"
+            ? { since: r.started_at }
+            : {}),
         };
       }),
       ...statuses.map((raw) => {
@@ -885,6 +933,7 @@ export class GitHub implements Host {
               : state === "pending"
                 ? ("pending" as const)
                 : ("fail" as const),
+          ...(state === "success" || state === "pending" ? {} : { reason: state }),
         };
       }),
     ];
@@ -1049,6 +1098,7 @@ export class GitHub implements Host {
     head: string,
     strategy: MergeStrategy,
     expected: { base: string; baseHead?: string },
+    message?: { title: string; body: string },
   ): Promise<{ sha: string }> {
     number(n);
     sha(head);
@@ -1099,6 +1149,9 @@ export class GitHub implements Host {
       await this.request(`${this.root}/pulls/${n}/merge`, "PUT", {
         sha: head,
         merge_method: strategy,
+        ...(message
+          ? { commit_title: message.title, commit_message: message.body }
+          : {}),
       }),
     );
     if (result.merged !== true)

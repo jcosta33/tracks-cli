@@ -67,6 +67,10 @@ export function hostFor(
     authenticatedActor: async () => github().authenticatedActor(),
     unresolvedThreads: async (n) => github().unresolvedThreads(n),
     reviews: async (n) => github().reviews(n),
+    comments: async (n) => github().comments(n),
+    comment: async (n, body) => github().comment(n, body),
+    close: async (n) => github().close(n),
+    openPullsOn: async (branch) => github().openPullsOn(branch),
     threads: async (n) => github().threads(n),
     reply: async (threadId, body) => github().reply(threadId, body),
     resolveThread: async (threadId) => github().resolveThread(threadId),
@@ -75,8 +79,8 @@ export function hostFor(
     branchHead: async (branch) => github().branchHead(branch),
     requireProtectedBase: async (branch, strategy, currentBase) =>
       github().requireProtectedBase(branch, strategy, currentBase),
-    merge: async (n, head, strategy, expected) =>
-      github().merge(n, head, strategy, expected),
+    merge: async (n, head, strategy, expected, message) =>
+      github().merge(n, head, strategy, expected, message),
   };
 }
 

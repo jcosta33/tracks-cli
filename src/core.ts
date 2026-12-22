@@ -6,6 +6,7 @@ import {
   type Role,
 } from "./platform/user";
 import { initialize, doctor } from "./commands/bootstrap";
+import { history, remember, type Step } from "./platform/history";
 import { Store, type State } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
 import {
@@ -33,9 +34,17 @@ import {
   checks,
   readiness,
   merge,
+  recordMerged,
   recoverDelivery,
 } from "./commands/delivery";
+import {
+  prune,
+  recoverRetirement,
+  retire,
+  type RetireOptions,
+} from "./commands/closing";
 import type { PublishOptions } from "./commands/publication";
+import { stats } from "./commands/stats";
 import { verify } from "./commands/checks";
 import { issue, type IssueCommand } from "./commands/issues";
 import { assertSettled, laneFor, type Context } from "./commands/context";
@@ -44,6 +53,7 @@ export type Command =
   | IssueCommand
   | { kind: "init"; base?: string; skipSkill?: boolean }
   | { kind: "doctor" | "status" }
+  | { kind: "stats"; days?: number }
   | { kind: "recover"; id?: string }
   | ({ kind: "open"; id: string } & TrackOptions)
   | ({ kind: "claim"; id: string; path?: string } & TrackOptions)
@@ -52,11 +62,13 @@ export type Command =
         | "sync"
         | "ready"
         | "readiness"
-        | "checks"
-        | "merge"
-        | "cleanup";
+        | "checks";
       id: string;
     }
+  // Without an ID it takes every finished track, and leaves what needs a person.
+  | { kind: "cleanup"; id?: string; unattended?: boolean }
+  | { kind: "prune"; id?: string }
+  | ({ kind: "retire"; id: string } & RetireOptions)
   | ({ kind: "publish"; id: string } & PublishOptions)
   | { kind: "verify"; id: string; check?: string }
   | {
@@ -78,16 +90,20 @@ export type Command =
       summary?: string;
     }
   | { kind: "confirm"; id: string; thread?: string }
+  | { kind: "merge"; id: string; report?: string }
   | { kind: "hold"; id: string; reason?: string };
 export type RunResults = {
   issue: Awaited<ReturnType<typeof issue>>;
   init: Awaited<ReturnType<typeof initialize>>;
   doctor: Awaited<ReturnType<typeof doctor>>;
   status: Awaited<ReturnType<typeof status>>;
+  stats: ReturnType<typeof stats>;
   open: Awaited<ReturnType<typeof open>>;
   claim: Awaited<ReturnType<typeof claim>>;
   sync: Awaited<ReturnType<typeof sync>>;
-  cleanup: Awaited<ReturnType<typeof cleanup>>;
+  cleanup: Awaited<ReturnType<typeof cleanup>> | Awaited<ReturnType<typeof tidy>>;
+  prune: Awaited<ReturnType<typeof prune>>;
+  retire: Awaited<ReturnType<typeof retire>>;
   publish: Awaited<ReturnType<typeof publish>>;
   verify: Awaited<ReturnType<typeof verify>>;
   ready: Awaited<ReturnType<typeof ready>>;
@@ -103,9 +119,43 @@ export type RunResults = {
   recover:
     | Awaited<ReturnType<typeof recoverLocal>>
     | Awaited<ReturnType<typeof recoverDelivery>>
+    | Awaited<ReturnType<typeof recoverRetirement>>
     | { pending: null; status: Awaited<ReturnType<typeof status>> };
 };
-async function runCommand(command: Command, options: Options) {
+// Records merges made on the host, then removes the folders of finished tracks. Each track is its
+// own command, so one that has to wait stops none of the others.
+async function tidy(store: Store, options: Options) {
+  const cleaned: string[] = [];
+  const recorded: string[] = [];
+  const skipped: { id: string; reason: string }[] = [];
+  for (const lane of Object.values(store.read().lanes)) {
+    const { id } = lane;
+    try {
+      let ended = ["merged", "retired"].includes(lane.phase);
+      if (lane.phase === "active" && lane.publication?.number) {
+        ended = !!(await runCommand({ kind: "record", id }, options));
+        if (ended) recorded.push(id);
+        // A preview has recorded nothing that the cleanup could see.
+        if (ended && options.dryRun) continue;
+      }
+      if (!ended) continue;
+      await runCommand({ kind: "cleanup", id, unattended: true }, options);
+      cleaned.push(id);
+    } catch (error) {
+      if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
+      skipped.push({ id, reason: error.message });
+    }
+  }
+  return {
+    action: "cleanup",
+    cleaned,
+    recorded,
+    skipped,
+    ...(options.dryRun ? { dryRun: true } : {}),
+  };
+}
+type Internal = Command | { kind: "record"; id: string };
+async function runCommand(command: Internal, options: Options): Promise<unknown> {
   checkCancelled(options.signal);
   const git = await discoverGit(options.cwd, options.signal);
   if (command.kind === "init")
@@ -114,6 +164,7 @@ async function runCommand(command: Command, options: Options) {
       skipSkill: command.skipSkill,
       dryRun: options.dryRun,
     });
+  if (command.kind === "stats") return stats(history(git.commonDir), command.days);
   git.withoutTokens = !!userRepository(git.root)?.identities;
   const policy = async (role: Role = "author"): Promise<Policy> => {
     const user = userRepository(git.root);
@@ -143,9 +194,12 @@ async function runCommand(command: Command, options: Options) {
   if (command.kind === "issue") {
     const { config } = await policy("operator");
     const tracker = trackerFor(config, options, userRepository(git.root));
-    return issue(command, config, options, tracker);
+    return issue(command, config, options, tracker, () =>
+      Object.values(new Store(git.commonDir, options.signal).read().lanes),
+    );
   }
   const store = new Store(git.commonDir, options.signal);
+  if (command.kind === "cleanup" && command.id === undefined) return tidy(store, options);
   const readOnly =
     options.dryRun ||
     command.kind === "status" ||
@@ -214,7 +268,13 @@ async function runCommand(command: Command, options: Options) {
       case "sync":
         return sync(ctx, command.id);
       case "cleanup":
-        return cleanup(ctx, command.id);
+        return cleanup(ctx, command.id!, command);
+      case "retire":
+        return retire(ctx, command.id, command);
+      case "prune":
+        return prune(ctx, command.id);
+      case "record":
+        return recordMerged(ctx, command.id);
       case "publish":
         return publish(ctx, command.id, command);
       case "verify":
@@ -245,10 +305,11 @@ async function runCommand(command: Command, options: Options) {
       case "checks":
         return checks(ctx, command.id);
       case "merge":
-        return merge(ctx, command.id);
+        return merge(ctx, command.id, command);
       case "recover": {
         if (id !== undefined) laneFor(ctx, id);
         if (!pending) return { pending: null, status: await status(ctx) };
+        if (pending.kind === "retire") return recoverRetirement(ctx, pending);
         return ["open", "sync", "cleanup"].includes(pending.kind)
           ? recoverLocal(ctx, pending)
           : recoverDelivery(ctx, pending);
@@ -257,12 +318,56 @@ async function runCommand(command: Command, options: Options) {
     throw new LanesError("USAGE", "Unknown command");
   };
   if (readOnly || id === undefined) return execute();
+  const started = performance.now();
+  const note = (outcome: Partial<Step>) => {
+    try {
+      // What was typed for a track that does not exist can be anything.
+      if (!Object.hasOwn(store.read().lanes, id)) return;
+    } catch {
+      return;
+    }
+    remember(git.commonDir, {
+      at: new Date().toISOString(),
+      id,
+      step: command.kind === "record" ? "merge" : command.kind,
+      ms: Math.round(performance.now() - started),
+      ...outcome,
+    });
+  };
   // One command at a time per track. Starting on a parent also keeps the parent from being
   // merged or cleaned up meanwhile.
   const names = [id];
   if ((command.kind === "open" || command.kind === "claim") && command.parent)
     names.push(command.parent);
-  return store.holding(names, execute);
+  try {
+    const result = await store.holding(names, execute);
+    // Looking for a merge made on the host is a step only when there was one, and so is claiming
+    // a track that is claimed already.
+    const { path } = (result ?? {}) as { path?: string };
+    if (command.kind === "record" ? result : command.kind !== "claim" || path)
+      note({
+        ...(command.kind === "recover" ? recoveredStep(result) : {}),
+        ...(command.kind === "review" ? { verdict: command.verdict } : {}),
+        ...((result as { replaced?: unknown } | undefined)?.replaced
+          ? { replaced: true }
+          : {}),
+      });
+    return result;
+  } catch (error) {
+    if (command.kind !== "record")
+      note({ code: error instanceof LanesError ? error.code : "UNEXPECTED" });
+    throw error;
+  }
+}
+// A recovery that finds the step done finishes that step.
+function recoveredStep(result: unknown): Partial<Step> {
+  const { recovered, kind, disposition, verdict } = (result ?? {}) as Record<string, unknown>;
+  if (recovered === "reviewed")
+    return { step: "review", verdict: verdict as Step["verdict"] };
+  if (kind === "open" && disposition === "completed") return { step: "open" };
+  if (recovered === "merged") return { step: "merge" };
+  if (recovered === "published") return { step: "publish" };
+  return kind === "retire" && disposition === "completed" ? { step: "retire" } : {};
 }
 function onlyPending(state: State): string | undefined {
   const ids = Object.values(state.lanes)

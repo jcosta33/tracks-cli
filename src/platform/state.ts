@@ -73,10 +73,12 @@ export type Lane = TrackDetails & {
   owner: string;
   parent?: string;
   target: Target;
-  phase: "active" | "merged" | "cleaned";
+  phase: "active" | "merged" | "retired" | "cleaned";
   publication?: Publication;
   // onto is the base commit the result landed on. Tracks merged by older versions lack it.
   merged?: { head: string; result: string; onto?: string };
+  // Why a track ended without a merge, and the pull request that replaced it.
+  retired?: Retired;
   reviews: Receipt[];
   // How often a local reviewer asked for changes. A host keeps its own history.
   rounds?: number;
@@ -87,6 +89,7 @@ export type Lane = TrackDetails & {
   // The unfinished operation on this track, written before its first outside effect.
   pending?: Pending;
 };
+export type Retired = { head: string; reason: string; by?: number };
 export type Pending = {
   kind:
     | "open"
@@ -95,6 +98,7 @@ export type Pending = {
     | "ready"
     | "review"
     | "merge"
+    | "retire"
     | "cleanup";
   laneId: string;
   before?: string;
@@ -105,6 +109,7 @@ export type Pending = {
   scopeDigest?: string;
   pushDigest?: string;
   priorTip?: string | null;
+  retired?: Retired;
   rejectionStatus?: 401 | 403 | 404 | 422;
   mergeStrategy?: "merge" | "squash" | "rebase";
 };
@@ -142,10 +147,18 @@ function receipt(v: unknown): boolean {
     typeof v.signature === "string"
   );
 }
+function retired(v: unknown): boolean {
+  return (
+    object(v) &&
+    typeof v.head === "string" &&
+    typeof v.reason === "string" &&
+    (v.by === undefined || Number.isSafeInteger(v.by))
+  );
+}
 function pendingOperation(v: unknown): v is Pending {
   if (!object(v) || typeof v.laneId !== "string") return false;
   if (
-    !["open", "sync", "publish", "ready", "review", "merge", "cleanup"].includes(
+    !["open", "sync", "publish", "ready", "review", "merge", "retire", "cleanup"].includes(
       String(v.kind),
     )
   )
@@ -170,6 +183,7 @@ function pendingOperation(v: unknown): v is Pending {
     (v.operationId === undefined || typeof v.operationId === "string") &&
     (v.publication === undefined || publication(v.publication)) &&
     (v.receipt === undefined || receipt(v.receipt)) &&
+    (v.retired === undefined || retired(v.retired)) &&
     (v.target === undefined ||
       (object(v.target) &&
         typeof v.target.ref === "string" &&
@@ -197,7 +211,7 @@ function decode(raw: string): State {
         typeof l.branch !== "string" ||
         typeof l.path !== "string" ||
         typeof l.owner !== "string" ||
-        !["active", "merged", "cleaned"].includes(String(l.phase)) ||
+        !["active", "merged", "retired", "cleaned"].includes(String(l.phase)) ||
         !l.target ||
         typeof l.target !== "object" ||
         typeof (l.target as Record<string, unknown>).ref !== "string" ||
@@ -216,6 +230,7 @@ function decode(raw: string): State {
           (l.merged.onto !== undefined && typeof l.merged.onto !== "string"))
       )
         throw 0;
+      if (l.retired !== undefined && !retired(l.retired)) throw 0;
       if (!l.reviews.every(receipt)) throw 0;
       if (
         (l.rounds !== undefined && !Number.isSafeInteger(l.rounds)) ||

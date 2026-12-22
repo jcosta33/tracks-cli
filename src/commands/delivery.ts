@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { actorFor } from "../platform/config";
-import type { Finding, HostedReview, MergeStrategy, Pull } from "../ports/host";
+import type { Finding, HostedReview, MergeStrategy, Pull, PullText } from "../ports/host";
 import { LanesError } from "../runtime";
 import {
   validSummary,
@@ -12,6 +13,7 @@ import {
 import {
   type Context,
   laneFor,
+  obtain,
   assertOwner,
   assertCheckout,
   assertCurrent,
@@ -20,9 +22,11 @@ import {
   assertRemote,
   ensureCommit,
   remoteGit,
+  remoteTip,
 } from "./context";
 import { runChecks, verification } from "./checks";
 import { trackDetails } from "./naming";
+import { commitMessage, finishIssue, leaveReceipt, parseReport } from "./receipt";
 import {
   eligible,
   parseFindings,
@@ -56,25 +60,6 @@ const scopeDigest = (ctx: Context) =>
   );
 const pushDigest = (ctx: Context, remote: string, url: string) =>
   hash(JSON.stringify(["lanes-push/v1", scopeDigest(ctx), remote, url]));
-async function remoteTip(
-  ctx: Context,
-  url: string,
-  lane: Lane,
-  branch = lane.branch,
-): Promise<string | null> {
-  const ref = `refs/heads/${branch.replace(/^refs\/heads\//, "")}`;
-  const observed = await remoteGit(
-    ctx,
-    url,
-    (from) => ["ls-remote", "--heads", "--", from, ref],
-    lane.path,
-  );
-  if (!observed) return null;
-  const match = /^([a-f0-9]{40}(?:[a-f0-9]{24})?)\t(.+)$/.exec(observed);
-  if (!match || match[2] !== ref)
-    return fail("Remote branch result is ambiguous");
-  return match[1]!;
-}
 // The tree of head merged into base, or undefined when they conflict.
 async function mergedTree(
   ctx: Context,
@@ -136,7 +121,7 @@ export async function verifyHostedResult(
       "Hosted merge result does not match reviewed base and head",
     );
   };
-  const tip = await remoteTip(ctx, url, lane, lane.target.ref);
+  const tip = await remoteTip(ctx, url, lane.target.ref, lane.path);
   if (!tip) return reject();
   await ensureCommit(ctx, url, tip);
   if (!(await ctx.git.isAncestor(result, tip))) return reject();
@@ -295,10 +280,11 @@ async function currentPull(
   checkPull(ctx, lane, p, head, base, ready);
   return p;
 }
+type CheckResult = { name: string; state: string; reason?: string };
 async function checkResults(
   ctx: Context,
   lane: Lane,
-): Promise<{ head: string; results: Array<{ name: string; state: string }> }> {
+): Promise<{ head: string; results: CheckResult[] }> {
   const head = await assertCheckout(ctx, lane);
   let current = true;
   try {
@@ -306,7 +292,7 @@ async function checkResults(
   } catch {
     current = false;
   }
-  const results: Array<{ name: string; state: string }> = [];
+  const results: CheckResult[] = [];
   if (!ctx.host) {
     const names = new Set([
       "clean-worktree",
@@ -335,6 +321,17 @@ async function checkResults(
     ]);
     for (const name of names) {
       const matches = all.filter((c) => c.name === name);
+      const source = ctx.config.delivery.checksFrom;
+      // Anyone who can write a commit status can use any name.
+      const foreign =
+        source !== undefined &&
+        ctx.config.requiredChecks.includes(name) &&
+        matches.some((c) => c.app !== source);
+      const reason = foreign
+        ? `reported by ${matches.map((c) => c.app ?? "a commit status").join(", ")}, not only by ${source}`
+        : matches.length === 1
+          ? matches[0]!.reason
+          : undefined;
       results.push({
         name,
         state:
@@ -342,7 +339,10 @@ async function checkResults(
             ? "missing"
             : matches.length !== 1
               ? "ambiguous"
-              : matches[0]!.state,
+              : foreign
+                ? "untrusted"
+                : matches[0]!.state,
+        ...(reason ? { reason } : {}),
       });
     }
   }
@@ -405,6 +405,33 @@ async function assertCommitIdentity(ctx: Context, base: string, head: string) {
   if (other)
     fail(`Every commit must be made as ${commit.email}, but one is by ${other}`);
 }
+// Many services stop the checks of a commit when the next one arrives, and what they did is lost.
+async function runningChecks(ctx: Context, head: string) {
+  if (!ctx.host) return undefined;
+  const { keepRunningChecks } = ctx.config.delivery;
+  let running;
+  try {
+    running = (await ctx.host.checks(head)).filter((c) => c.state === "pending");
+  } catch (error) {
+    if (keepRunningChecks || (error instanceof LanesError && error.code === "CANCELLED"))
+      throw error;
+    // Only advice is lost.
+    return undefined;
+  }
+  if (!running.length) return undefined;
+  const found = {
+    head,
+    checks: running.map(({ name, since }) => ({ name, ...(since ? { since } : {}) })),
+    note: "Checks were still running on the previous commit. This push may cancel them",
+  };
+  if (keepRunningChecks)
+    throw new LanesError(
+      "CHECKS_RUNNING",
+      `Checks still run on ${head}: ${running.map((c) => c.name).join(", ")}. Publish when they are done`,
+      found.checks,
+    );
+  return found;
+}
 export async function publish(
   ctx: Context,
   id: string,
@@ -425,7 +452,7 @@ export async function publish(
       fail("Remote base has advanced");
   }
   const pushUrl = await ctx.git.exec(["remote", "get-url", "--push", remote]);
-  const priorTip = await remoteTip(ctx, pushUrl, lane);
+  const priorTip = await remoteTip(ctx, pushUrl, lane.branch, lane.path);
   const revision = { base: target.sha, head };
   if (given.model !== undefined) {
     const { model } = trackDetails(ctx.config, { ...lane, model: given.model });
@@ -433,6 +460,8 @@ export async function publish(
       fail(`Track is already recorded as written by ${lane.model}`);
     lane.model = model;
   }
+  const replaced =
+    priorTip && priorTip !== head ? await runningChecks(ctx, priorTip) : undefined;
   const plan = await planPublication(ctx, lane, revision, given);
   const beforePush = ctx.config.checks.filter((check) => check.publish);
   if (ctx.options.dryRun)
@@ -442,6 +471,7 @@ export async function publish(
       remote,
       ...(ctx.config.pullRequest ? { plan } : {}),
       ...(beforePush.length ? { checks: beforePush.map((c) => c.name) } : {}),
+      ...(replaced ? { replaced } : {}),
     };
   await runChecks(ctx, lane, beforePush, revision, plan);
   begin(ctx, {
@@ -460,7 +490,7 @@ export async function publish(
     (to) => ["push", "--", to, `${head}:refs/heads/${lane.branch}`],
     lane.path,
   );
-  if ((await remoteTip(ctx, pushUrl, lane)) !== head)
+  if ((await remoteTip(ctx, pushUrl, lane.branch, lane.path)) !== head)
     fail("Published branch could not be verified");
   let publication: Lane["publication"] = { head, base: target.sha };
   if (ctx.host) {
@@ -478,7 +508,11 @@ export async function publish(
   lane.publication = publication;
   complete(ctx, lane);
   if (publication.number) await applyLabels(ctx, publication.number, plan);
-  return { publication, ...(plan.notes.length ? { notes: plan.notes } : {}) };
+  return {
+    publication,
+    ...(plan.notes.length ? { notes: plan.notes } : {}),
+    ...(replaced ? { replaced } : {}),
+  };
 }
 export async function ready(ctx: Context, id: string) {
   const lane = laneFor(ctx, id);
@@ -744,6 +778,7 @@ export async function readiness(ctx: Context, id: string) {
     requiredApprovals: ctx.config.approvals,
     requiredChecks: ctx.config.requiredChecks,
     requireResolvedThreads: ctx.config.requireResolvedThreads,
+    ...(ctx.config.delivery.requireReport ? { requireReport: true } : {}),
     ...report,
   };
 }
@@ -773,14 +808,20 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   const { evidence: ev } = await evidence(ctx, lane);
   if (report) report.evidence = ev;
   let p: Pull | undefined;
+  let text: PullText | undefined;
+  let message: PullText | undefined;
   if (ctx.host) {
     p = await inspect(() => currentPull(ctx, lane, ev.head, ev.base));
     if (p?.draft) block("Pull request is still a draft");
-    if (p && ctx.config.pullRequest) {
+    const { pullRequestMessage, closeIssue } = ctx.config.delivery;
+    if (p && (ctx.config.pullRequest || pullRequestMessage || closeIssue)) {
       const { number } = p;
-      await inspect(async () =>
-        assertPullText(ctx, lane, await ctx.host!.pullText(number)),
-      );
+      text = await inspect(() => ctx.host!.pullText(number));
+      const found = text;
+      if (found && ctx.config.pullRequest)
+        await inspect(async () => assertPullText(ctx, lane, found));
+      if (found && pullRequestMessage)
+        message = await inspect(async () => commitMessage(ctx, number, found));
     }
   } else if (
     ctx.config.requirePublication &&
@@ -921,14 +962,101 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
     }
   };
   await preflight();
-  return { ev, reviews, checked, p, localRef, hostedPushDigest, preflight };
+  return { ev, reviews, checked, p, text, message, localRef, hostedPushDigest, preflight };
 }
 
-export async function merge(ctx: Context, id: string) {
+// Somebody merged the pull request on the host itself. That is a fact to record, not a merge to
+// judge, so this checks only that exactly this track landed.
+export async function recordMerged(ctx: Context, id: string, asked = true) {
   const lane = laneFor(ctx, id);
-  const { ev, reviews, checked, p, localRef, hostedPushDigest, preflight } =
-    await prepareMerge(ctx, lane);
+  if (!ctx.host || lane.phase !== "active" || !lane.publication?.number)
+    return undefined;
+  let p: Pull;
+  try {
+    p = await ctx.host.pull(lane.publication.number);
+  } catch (error) {
+    if (asked) throw error;
+    // The caller has a better error than this one.
+    return undefined;
+  }
+  if (!p.merged || !p.mergeSha) return undefined;
+  await assertOwner(ctx, lane);
+  if (p.branch !== lane.branch || !eq(p.headRepository, ctx.config.repository!))
+    fail("Pull request identity does not match");
+  if (activeTarget(ctx, lane) !== p.base)
+    fail(`Pull request ${p.number} was merged into ${p.base}, not into the base of this track`);
+  const head = existsSync(lane.path)
+    ? await assertCheckout(ctx, lane, true)
+    : await ctx.git.resolve(`refs/heads/${lane.branch}`);
+  if (
+    head !== p.head &&
+    !((await obtain(ctx, p.head)) && (await ctx.git.isAncestor(head, p.head)))
+  )
+    fail(
+      `Pull request ${p.number} was merged at ${p.head}, but this track is at ${head}; move the other commits to a new track`,
+    );
+  const remote = await assertRemote(ctx, true);
+  const url = await ctx.git.exec(["remote", "get-url", "--push", remote]);
+  const tip = await remoteTip(ctx, url, p.base, ctx.git.root);
+  if (!tip) return fail("The base is gone from the remote");
+  await ensureCommit(ctx, url, tip);
+  await ensureCommit(ctx, url, p.mergeSha);
+  if (!(await ctx.git.isAncestor(p.mergeSha, tip)))
+    fail("The base does not contain the merge that the host reports");
+  const result = {
+    head,
+    result: p.mergeSha,
+    note: `Pull request ${p.number} was already merged on the host. Tracks did not check its reviews or checks`,
+  };
+  if (ctx.options.dryRun) return { dryRun: true, ...result };
+  const finished = await finishIssue(ctx, lane);
+  lane.phase = "merged";
+  const onto = await landedOnto(ctx, p.mergeSha, p.head);
+  lane.merged = { head, result: p.mergeSha, ...(onto ? { onto } : {}) };
+  delete lane.hold;
+  ctx.save(id);
+  return { ...result, ...finished };
+}
+// The base commit under the result: as many commits back as a rebase made, or the one before.
+async function landedOnto(ctx: Context, result: string, head: string) {
+  const tree = await ctx.git.exec(["rev-parse", `${result}^{tree}`]);
+  const count = await ctx.git.exec(["rev-list", "--count", "--no-merges", `${result}^..${head}`]);
+  for (const back of new Set([Number(count), 1])) {
+    const found = await ctx.git.run(["rev-parse", "--verify", "--quiet", `${result}~${back}`]);
+    const onto = found.out.toString("utf8").trim();
+    if (found.code === 0 && back && (await mergedTree(ctx, onto, head)) === tree)
+      return onto;
+  }
+  return undefined;
+}
+const activeTarget = (ctx: Context, lane: Lane) =>
+  lane.parent && ctx.state.lanes[lane.parent]?.phase === "active"
+    ? undefined
+    : ctx.config.base;
+
+export async function merge(
+  ctx: Context,
+  id: string,
+  input: { report?: string } = {},
+) {
+  const lane = laneFor(ctx, id);
+  let prepared: Awaited<ReturnType<typeof prepareMerge>>;
+  try {
+    prepared = await prepareMerge(ctx, lane);
+  } catch (error) {
+    const recorded = await recordMerged(ctx, id, false);
+    if (recorded) return recorded;
+    throw error;
+  }
+  const { ev, reviews, checked, p, text, message, localRef, hostedPushDigest, preflight } =
+    prepared;
   if (!reviews || !checked) return fail("Merge assessment incomplete");
+  const { delivery } = ctx.config;
+  if (input.report !== undefined && !delivery.receipt)
+    throw new LanesError("USAGE", "--report needs receipt in the policy's [delivery]");
+  const report =
+    input.report === undefined ? undefined : parseReport(input.report, ev.head);
+  if (p) await leaveReceipt(ctx, lane, ev, p, reviews.approvals, report);
   if (ctx.options.dryRun)
     return {
       dryRun: true,
@@ -973,6 +1101,7 @@ export async function merge(ctx: Context, id: string) {
           base: p!.base,
           ...(ctx.config.requireCurrentBase ? { baseHead: ev.base } : {}),
         },
+        message,
       )
     ).sha;
     const merged = await gh.pull(p!.number);
@@ -1009,10 +1138,11 @@ export async function merge(ctx: Context, id: string) {
     });
     if (result !== ev.head) fail("Local merge result could not be verified");
   }
+  const finished = await finishIssue(ctx, lane, text);
   lane.phase = "merged";
   lane.merged = { head: ev.head, result, onto };
   complete(ctx, lane);
-  return { head: ev.head, result };
+  return { head: ev.head, result, ...finished };
 }
 export async function recoverDelivery(ctx: Context, pending: Pending) {
   const lane = laneFor(ctx, pending.laneId);
@@ -1047,7 +1177,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       return fail(
         "Publication destination changed or journal lacks destination identity",
       );
-    const observed = await remoteTip(ctx, pushUrl, lane);
+    const observed = await remoteTip(ctx, pushUrl, lane.branch, lane.path);
     if (observed !== pending.before) {
       if (observed === pending.priorTip) {
         complete(ctx, lane);
@@ -1112,7 +1242,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
     if (marked.length !== 1 || matches.length !== 1)
       fail("Review outcome is unknown");
     complete(ctx, lane);
-    return { recovered: "reviewed" };
+    return { recovered: "reviewed", verdict: pending.receipt.verdict };
   }
   if (
     pending.kind === "ready" &&
@@ -1191,10 +1321,11 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       }
       result = pending.before;
     } else return fail("Merge outcome is unknown");
+    const finished = await finishIssue(ctx, lane);
     lane.phase = "merged";
     lane.merged = { head: pending.before, result, onto };
     complete(ctx, lane);
-    return { recovered: "merged", result };
+    return { recovered: "merged", result, ...finished };
   }
   return fail("Pending delivery operation cannot be safely reconciled");
 }

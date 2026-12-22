@@ -153,6 +153,8 @@ export async function doctor(git: Git, adapters: DoctorAdapters) {
   return {
     ok: issues.length === 0,
     issues,
+    // Worth knowing, but nothing that stops Tracks.
+    health: await git.health(),
     gitVersion: version,
     root: git.root,
     commonDir: git.commonDir,

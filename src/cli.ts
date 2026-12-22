@@ -4,10 +4,15 @@ import { LanesError } from "./runtime";
 const help = `tracks — manage changes in isolated Git worktrees
 
 Usage: tracks [global options] <command> [arguments] [options]
-Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, recover, cleanup
+Commands: init, doctor, issue, status, stats, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, retire, recover, cleanup, prune
   init [--base BRANCH] [--skip-skill]
   issue show|claim NUMBER
   issue release NUMBER --claim TOKEN
+  issue handback NUMBER --claim TOKEN --to ready|backlog [--label NAME]
+  issue file --title TITLE --body TEXT|@FILE [--label NAME]... [--milestone TITLE] [--to ready|backlog]
+  issue edit NUMBER --edits JSON|@FILE
+  issue close NUMBER [--by NUMBER] [--reason TEXT]
+  stats [--days N]
   open ID [--parent ID] [--type TYPE] [--issue ISSUE] [--model MODEL]
   claim ID [--path PATH] [the options of open]
   verify ID [--check NAME]
@@ -19,10 +24,26 @@ Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready
   repair ID --thread THREAD --summary TEXT [--commit SHA]
   confirm ID [--thread THREAD]
   hold ID --reason TEXT
-  sync|ready|findings|resume|checks|readiness|merge|cleanup ID
+  sync|ready|findings|resume|checks|readiness ID
+  merge ID [--report JSON|@FILE]
+  retire ID --reason TEXT [--by PULL_REQUEST] [--findings JSON|@FILE]
+  cleanup ID | cleanup --all
+  prune [ID]
   recover [ID]
 Global: --repo PATH  --actor ACTOR  --dry-run  --json  --non-interactive  --help  --version
 `;
+const issueOptions: Record<
+  Extract<Command, { kind: "issue" }>["action"],
+  string[]
+> = {
+  show: [],
+  claim: [],
+  release: ["claim"],
+  handback: ["claim", "to", "label"],
+  file: ["title", "body", "label", "milestone", "to"],
+  edit: ["edits"],
+  close: ["by", "reason"],
+};
 function parse(args: string[]): {
   command?: Command;
   cwd: string;
@@ -59,8 +80,14 @@ function parse(args: string[]): {
     "thread",
     "commit",
     "reason",
+    "report",
+    "by",
+    "days",
+    "to",
+    "edits",
   ]);
   const booleans = new Set([
+    "all",
     "json",
     "dry-run",
     "non-interactive",
@@ -102,8 +129,9 @@ function parse(args: string[]): {
   const allowed: Record<string, string[]> = {
     init: ["base", "skip-skill"],
     doctor: [],
-    issue: ["claim"],
+    issue: [...new Set(Object.values(issueOptions).flat())],
     status: [],
+    stats: ["days"],
     recover: [],
     open: ["parent", "type", "issue", "model"],
     claim: ["parent", "type", "issue", "model", "path"],
@@ -128,8 +156,10 @@ function parse(args: string[]): {
     resume: [],
     readiness: [],
     checks: [],
-    merge: [],
-    cleanup: [],
+    merge: ["report"],
+    retire: ["reason", "by", "findings"],
+    cleanup: ["all"],
+    prune: [],
   };
   if (flags.has("help") || flags.has("version")) {
     if (flags.has("help") && flags.has("version"))
@@ -151,17 +181,47 @@ function parse(args: string[]): {
     if (!globals.has(k) && !allowed[kind]!.includes(k))
       throw new LanesError("USAGE", `Option --${k} is not valid for ${kind}`);
   if (kind === "issue") {
-    const [, action, number] = positional;
+    const [, name, number] = positional;
     if (
-      (action !== "show" && action !== "claim" && action !== "release") ||
-      !number ||
-      positional.length !== 3
+      !name ||
+      !Object.hasOwn(issueOptions, name) ||
+      positional.length !== (name === "file" ? 2 : 3)
     )
-      throw new LanesError("USAGE", "Expected issue show|claim|release NUMBER");
-    if ((action === "release") !== flags.has("claim"))
-      throw new LanesError("USAGE", "Only issue release takes --claim TOKEN");
+      throw new LanesError(
+        "USAGE",
+        "Expected issue show|claim|release|handback|edit|close NUMBER, or issue file",
+      );
+    const action = name as keyof typeof issueOptions;
+    for (const k of flags.keys())
+      if (!globals.has(k) && !issueOptions[action].includes(k))
+        throw new LanesError("USAGE", `Option --${k} is not valid for issue ${action}`);
+    if (action === "handback" && labels.length > 1)
+      throw new LanesError("USAGE", "issue handback takes one --label");
+    if (["release", "handback"].includes(action) && !flags.has("claim"))
+      throw new LanesError("USAGE", `issue ${action} needs --claim TOKEN`);
     return {
-      command: { kind, action, issue: number, claim: str("claim") },
+      command:
+        action === "file"
+          ? {
+              kind,
+              action,
+              title: str("title"),
+              body: str("body"),
+              milestone: str("milestone"),
+              to: str("to"),
+              labels,
+            }
+          : {
+              kind,
+              action,
+              issue: number!,
+              claim: str("claim"),
+              to: str("to"),
+              label: str("label"),
+              edits: str("edits"),
+              by: str("by"),
+              reason: str("reason"),
+            },
       cwd: str("repo") ?? process.cwd(),
       actor: str("actor"),
       dryRun: flags.has("dry-run"),
@@ -170,9 +230,11 @@ function parse(args: string[]): {
       version: false,
     };
   }
-  const needsId = !["init", "doctor", "status", "recover"].includes(kind);
+  const needsId =
+    !["init", "doctor", "status", "stats", "recover", "prune"].includes(kind) &&
+    !flags.has("all");
   if (
-    kind === "recover"
+    kind === "recover" || kind === "prune"
       ? positional.length > 2
       : positional.length !== (needsId ? 2 : 1)
   )
@@ -186,6 +248,13 @@ function parse(args: string[]): {
     case "init":
       command = { kind, base: str("base"), skipSkill: flags.has("skip-skill") };
       break;
+    case "stats": {
+      const days = str("days");
+      if (days !== undefined && !/^[1-9]\d{0,4}$/.test(days))
+        throw new LanesError("USAGE", "--days takes a whole number of days");
+      command = { kind, ...(days === undefined ? {} : { days: Number(days) }) };
+      break;
+    }
     case "doctor":
     case "status":
       command = { kind };
@@ -260,6 +329,26 @@ function parse(args: string[]): {
     case "confirm":
       command = { kind, id, thread: str("thread") };
       break;
+    case "merge":
+      command = { kind, id, report: str("report") };
+      break;
+    case "retire": {
+      const by = str("by");
+      if (by !== undefined && !/^[1-9]\d{0,14}$/.test(by))
+        throw new LanesError("USAGE", "--by takes the number of a pull request");
+      command = {
+        kind,
+        id,
+        reason: str("reason"),
+        findings: str("findings"),
+        ...(by === undefined ? {} : { by: Number(by) }),
+      };
+      break;
+    }
+    case "cleanup":
+    case "prune":
+      command = { kind, ...(positional[1] ? { id: positional[1] } : {}) };
+      break;
     case "hold":
       command = { kind, id, reason: str("reason") };
       break;
@@ -269,8 +358,6 @@ function parse(args: string[]): {
     case "ready":
     case "readiness":
     case "checks":
-    case "merge":
-    case "cleanup":
       command = { kind, id };
       break;
     default:

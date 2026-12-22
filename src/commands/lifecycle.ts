@@ -346,20 +346,96 @@ export async function sync(ctx: Context, id: string) {
   complete(ctx, lane);
   return { ...result, head };
 }
-export async function cleanup(ctx: Context, id: string) {
+const secret =
+  /(^|\/)([^/]*\.env(\.[^/]*)?|\.dev\.vars|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|secrets\.[^/]+|[^/]+\.(pem|key|p12|pfx|tfvars))$/i;
+// Folders that tools fill and can fill again.
+const generated = [
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "coverage",
+  "__pycache__",
+  ".cache",
+  ".turbo",
+  ".next",
+  ".vite",
+];
+// Ignored files that go with the folder, apart from generated ones. Git says nothing about them.
+async function ignoredFiles(ctx: Context, lane: Lane): Promise<string[]> {
+  const ignored = await ctx.git.exec(
+    [
+      "ls-files",
+      "-z",
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--",
+      ".",
+      ...[...generated, ...ctx.config.disposable].map(
+        (name) => `:(exclude,glob)**/${name}/**`,
+      ),
+    ],
+    lane.path,
+  );
+  const names = new Set([...ctx.config.disposable, ".DS_Store"]);
+  return ignored
+    .split("\0")
+    .filter((file) => file && !names.has(file.split("/").at(-1)!));
+}
+export async function cleanup(
+  ctx: Context,
+  id: string,
+  options: { unattended?: boolean } = {},
+) {
   const lane = laneFor(ctx, id);
   if (!ctx.config.cleanup) fail("Cleanup is disabled");
-  if (lane.phase !== "merged" || !lane.merged)
-    fail("Track has no recorded merge");
+  const ended = lane.phase === "merged" ? lane.merged : lane.phase === "retired" ? lane.retired : undefined;
+  if (!ended) return fail("Track has no recorded merge");
   await assertOwner(ctx, lane);
   if (activeDescendants(ctx, id).length)
     fail("Active dependent tracks prevent cleanup");
-  const head = await assertCheckout(ctx, lane, true);
-  if (head !== lane.merged!.head) fail("Checkout differs from merged source");
-  const result = { action: "cleanup", id, path: lane.path, head };
+  // Somebody may have removed the folder by hand. Git can still list it then.
+  const present = existsSync(lane.path);
+  const head = present
+    ? await assertCheckout(ctx, lane, true)
+    : await ctx.git.resolve(`refs/heads/${lane.branch}`);
+  // The branch stays, so later commits on a retired track are as safe as the earlier ones.
+  const grown =
+    lane.phase === "retired" && (await ctx.git.isAncestor(ended.head, head));
+  if (head !== ended.head && !grown)
+    fail("Checkout differs from merged source");
+  const listed = (await ctx.git.worktrees()).find(
+    (w) => resolve(w.path) === resolve(lane.path),
+  );
+  if (listed?.locked) fail("The checkout is locked with git worktree lock");
+  if (
+    !present &&
+    listed &&
+    (listed.branch !== `refs/heads/${lane.branch}` || listed.head !== head)
+  )
+    fail(
+      `The folder is gone, but Git still lists it at ${listed.head}, which is not the end of ${lane.branch}; save that commit, then run git worktree prune`,
+    );
+  const ignored = present ? await ignoredFiles(ctx, lane) : [];
+  if (ignored.length && options.unattended)
+    fail(
+      `Left for a person, because it holds ignored files: ${ignored.slice(0, 5).join(", ")}${ignored.length > 5 ? ` and ${ignored.length - 5} more` : ""}`,
+    );
+  const secrets = ignored.filter((file) => secret.test(file));
+  const result = {
+    action: "cleanup",
+    id,
+    path: lane.path,
+    head,
+    ...(secrets.length ? { ignoredSecrets: secrets } : {}),
+  };
   if (ctx.options.dryRun) return { ...result, dryRun: true };
+  if (grown) lane.retired = { ...lane.retired!, head };
   begin(ctx, { kind: "cleanup", laneId: id, before: head });
-  await ctx.git.exec(["worktree", "remove", lane.path]);
+  if (listed)
+    await ctx.git.exec(["worktree", "remove", lane.path]);
   if (
     (await ctx.git.worktrees()).some(
       (w) => resolve(w.path) === resolve(lane.path),
@@ -453,7 +529,7 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
     return { ...result, disposition: "completed" };
   }
   if (pending.kind === "cleanup") {
-    if (!pending.before || !lane.merged || pending.before !== lane.merged.head)
+    if (!pending.before || pending.before !== (lane.merged ?? lane.retired)?.head)
       fail("Incomplete cleanup journal");
     const wt = (await ctx.git.worktrees()).find(
       (w) => resolve(w.path) === resolve(lane.path),

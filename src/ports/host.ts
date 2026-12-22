@@ -50,7 +50,14 @@ export type HostedCheck = {
   name: string;
   source: "check-run" | "status";
   state: "pass" | "pending" | "fail";
+  // The service's own word for a result other than a pass, such as timed_out.
+  reason?: string;
+  // The program that reported it, where the service vouches for that.
+  app?: string;
+  // When it started, where the service says so.
+  since?: string;
 };
+export type HostedComment = { author?: string; body: string };
 export type MergeStrategy = "merge" | "squash" | "rebase";
 export type RemoteGit = {
   run(args: readonly string[]): Promise<{ code: number | null; out: Buffer }>;
@@ -93,6 +100,13 @@ export interface Host {
   authenticatedActor(): Promise<string>;
   unresolvedThreads(n: number): Promise<number>;
   reviews(n: number): Promise<HostedReview[]>;
+  // The conversation of a pull request, oldest first.
+  comments(n: number): Promise<HostedComment[]>;
+  comment(n: number, body: string): Promise<void>;
+  // Closes a pull request without merging it.
+  close(n: number): Promise<void>;
+  // Open pull requests from or into a branch of the repository.
+  openPullsOn(branch: string): Promise<number[]>;
   threads(n: number): Promise<ReviewThread[]>;
   reply(threadId: string, body: string): Promise<void>;
   resolveThread(threadId: string): Promise<void>;
@@ -120,5 +134,7 @@ export interface Host {
     strategy: MergeStrategy,
     // Without baseHead the base may have moved.
     expected: { base: string; baseHead?: string },
+    // Without it, the service writes the commit message.
+    message?: { title: string; body: string },
   ): Promise<{ sha: string }>;
 }

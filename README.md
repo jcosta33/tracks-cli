@@ -213,6 +213,7 @@ requirePublication = false
 requireCurrentBase = true
 strategy = "ff-only"
 cleanup = true
+disposable = []
 ```
 
 ### Names
@@ -297,6 +298,91 @@ Tracks records the revision, exit code, duration and a digest of the output, and
 Hosting tokens are removed from the environment. The commands come from trusted policy, but they
 usually run code from the track, so a result shows what happened on this machine. It is no
 substitute for a check on the host.
+
+### Delivery
+
+These settings decide what a merge on GitHub needs and leaves behind. All are off by default.
+
+```toml
+[delivery]
+receipt = true                # leave a comment on the pull request before merging
+requireReport = true          # merge needs --report; needs receipt
+pullRequestMessage = true     # commit message: "title (#number)" and the pull request's text
+checksFrom = "github-actions" # checks in requiredChecks count only from this GitHub App
+keepRunningChecks = true      # refuse a push while checks of the previous commit run
+closeIssue = true             # close the track's issue after the merge; needs [tracker]
+```
+
+The report says what someone tried on the exact revision that lands, and what nobody tried:
+
+```sh
+tracks merge example --report '{
+  "head": "FULL_COMMIT_SHA",
+  "tested": [{"action": "Pressed play", "observed": "Heard the note"}],
+  "untested": [{"behavior": "Bluetooth output", "reason": "No speaker here"}]
+}'
+```
+
+`--report @FILE` reads a file. Tracks checks the report's shape and revision. It cannot check that
+the report is true. The receipt shows the report, the number of approvals and the checks Tracks ran.
+If GitHub then refuses the merge, the next `tracks merge` finds the receipt and needs no new report,
+unless the evidence changed. `tracks readiness` shows `requireReport` when policy asks for one.
+
+The commit message leaves out HTML comments. Tracks refuses a title or code block that would close an
+issue from there, because GitHub does not read Markdown in commit messages.
+
+A required check with the right name from somewhere else shows as `untrusted` and blocks the merge.
+A failed check shows the host's `reason`, such as `timed_out`.
+
+When a push may cancel checks that still run on the previous commit, `tracks publish` lists them as
+`replaced`, and `--dry-run` shows them before anything is pushed. With `keepRunningChecks`, a check
+that never finishes blocks every push until it is cancelled on the host.
+
+Tracks closes the issue only when the pull request has the line that closes it, so
+`--link relates` leaves it open. With [separate accounts](#accounts-and-trusted-policy) the operator
+closes it. A failure to close it appears in the result and never undoes a merge.
+
+### Ending tracks
+
+- `tracks retire ID --reason TEXT` ends a track that will not merge. It comments on the pull request,
+  closes it and keeps the branch, so no work is lost. It refuses uncommitted files, tracks that build
+  on this one, and commits that only the pull request has.
+  - `--by NUMBER` names the merged pull request that replaces it.
+  - When review threads are open, `--findings '[{"thread":"ID","outcome":"Fixed in #12"}]'` must say
+    what happens to each one. The refusal lists them.
+- `tracks merge ID` also records a merge that somebody made on GitHub. It checks that exactly this
+  track landed and says that Tracks did not check its reviews or checks.
+- `tracks cleanup ID` removes the checkout of a merged or retired track and keeps the branch. It lists
+  ignored files that look like credentials as `ignoredSecrets`, because Git deletes them too. Preview
+  with `--dry-run`.
+- `tracks cleanup --all` records merges made on GitHub and cleans up every finished track. It leaves a
+  track alone and gives the reason when it holds other commits, uncommitted files, or ignored files
+  outside folders that tools generate, such as `node_modules` and `dist`. Add names to `disposable` in
+  the policy to let those go too. That makes it safe to schedule, for example with cron:
+
+  ```sh
+  0 * * * * cd /path/to/repository && tracks cleanup --all --json >> ~/tracks-cleanup.log 2>&1
+  ```
+
+- `tracks prune [ID]` deletes the branches of merged tracks that were cleaned up, here and on the
+  remote. A branch that moved, is checked out here, or whose merge is gone from the base stays. The
+  remote branch also stays while a pull request from it or into it is open. Branches of retired tracks
+  always stay.
+
+### History and health
+
+Tracks appends each finished or refused step to `lanes/history.jsonl` in Git's common directory: the
+time, track, step, duration, verdict and error code, and no texts. It stays on this machine. You can
+delete it at any time.
+
+`tracks stats [--days N]` reads it and shows the hours between opening, publishing, the first verdict,
+approval and merge, how often changes were requested, pushes over running checks, and refusals by
+code. With `--days` it counts what ended in that period. It knows only what ran on this machine, so
+reviews made elsewhere are missing. Use it to see
+whether a change in your process helped.
+
+`tracks doctor` lists under `health` what slows down or blocks Git for every track: old lock files,
+failed maintenance, a crowded object store and checkouts whose folder is gone. It changes nothing.
 
 ### Stacks
 
@@ -392,7 +478,7 @@ appId = "124"
 installationId = "457"
 privateKeyFile = "/home/jo/keys/reviewer.pem"
 
-[repositories.identities.operator]    # claims and releases issues
+[repositories.identities.operator]    # claims, releases and closes issues
 login = "jo"
 command = ["gh", "auth", "token", "--user", "jo"]
 ```
@@ -446,6 +532,21 @@ review = "In review"
 - `tracks issue release NUMBER --claim TOKEN` ends that claim. The issue returns to ready only if
   it is still in the active status and nobody else holds it. `statusChanged` says whether it moved.
 - `tracks issue show NUMBER` prints the status and the active claim.
+- `tracks issue handback NUMBER --claim TOKEN --to ready|backlog [--label NAME]` ends the claim when a
+  part has merged and the rest is for somebody else. It needs a merged track for that issue here and
+  none that still works on it.
+- `tracks issue file --title TITLE --body TEXT|@FILE` files an issue, optionally with `--label`,
+  `--milestone` and `--to ready|backlog`. It refuses labels and milestones that do not exist, and a
+  title that an open issue already has.
+- `tracks issue edit NUMBER --edits '[{"from":"- [ ] Import","to":"- [x] Import"}]'` changes the text.
+  Each `from` must be there exactly once. Text that is already as `to` says is left alone.
+- `tracks issue close NUMBER --by NUMBER` or `--reason TEXT` closes an issue as not planned and says
+  why. It refuses while somebody holds a claim.
+
+After an interruption, repeat a release, handback, edit or close. It finishes what is missing. An edit
+that only removes text cannot tell, and says that the text is not there. A repeated `file` refuses when
+the issue is there. An interrupted claim leaves its comment on the issue: release it with the token
+from that comment.
 
 Closing or reopening an issue ends its claims. The token in `GH_TOKEN` needs write access to
 issues. Without `claimants`, repository owners, members and collaborators can claim. List them
