@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { actorFor } from "../platform/config";
-import type { HostedReview, MergeStrategy, Pull } from "../ports/host";
+import type { Finding, HostedReview, MergeStrategy, Pull } from "../ports/host";
 import { LanesError } from "../runtime";
 import {
   validSummary,
@@ -21,6 +21,22 @@ import {
   ensureCommit,
   remoteGit,
 } from "./context";
+import { runChecks, verification } from "./checks";
+import { trackDetails } from "./naming";
+import {
+  eligible,
+  parseFindings,
+  publicReviews,
+  roundsOf,
+  sensitiveChanges,
+  writeBundle,
+} from "./rounds";
+import {
+  applyLabels,
+  assertPullText,
+  planPublication,
+  type PublishOptions,
+} from "./publication";
 
 const fail = (message: string): never => {
   throw new LanesError("DELIVERY_BLOCKED", message);
@@ -191,7 +207,12 @@ const trailer = (body: string, signature: string) =>
 async function evidence(
   ctx: Context,
   lane: Lane,
-): Promise<{ evidence: Evidence; patch: string; patchEncoding?: "base64" }> {
+): Promise<{
+  evidence: Evidence;
+  patch: string;
+  patchEncoding?: "base64";
+  raw: Buffer;
+}> {
   const { head, target, tip } = await assertCurrent(ctx, lane);
   const mergeBase = await ctx.git.exec(["merge-base", tip, head]);
   const diff = await ctx.git.run([
@@ -230,6 +251,7 @@ async function evidence(
     evidence: { head, base: target.sha, mergeBase, patchDigest, signature },
     patch: encoded ? diff.out.toString("base64") : utf8,
     ...(encoded ? { patchEncoding: "base64" as const } : {}),
+    raw: diff.out,
   };
 }
 function checkPull(
@@ -357,16 +379,7 @@ async function reviewResults(
   let approvals = 0,
     blocked = false;
   for (const r of latest.values()) {
-    const named = ctx.config.reviewers.some((x) => eq(x, r.reviewer));
-    if (
-      eq(r.reviewer, p.author) ||
-      (!named &&
-        (!["OWNER", "MEMBER", "COLLABORATOR"].includes(
-          r.association.toUpperCase(),
-        ) ||
-          ctx.config.reviewers.length > 0))
-    )
-      continue;
+    if (!eligible(ctx, r, p.author)) continue;
     if (r.head !== ev.head) continue;
     if (r.state.toUpperCase() === "CHANGES_REQUESTED") blocked = true;
     else if (
@@ -395,8 +408,7 @@ async function assertCommitIdentity(ctx: Context, base: string, head: string) {
 export async function publish(
   ctx: Context,
   id: string,
-  title?: string,
-  body?: string,
+  given: PublishOptions = {},
 ) {
   const lane = laneFor(ctx, id);
   if (lane.phase !== "active") fail("Track is not active");
@@ -414,8 +426,24 @@ export async function publish(
   }
   const pushUrl = await ctx.git.exec(["remote", "get-url", "--push", remote]);
   const priorTip = await remoteTip(ctx, pushUrl, lane);
+  const revision = { base: target.sha, head };
+  if (given.model !== undefined) {
+    const { model } = trackDetails(ctx.config, { ...lane, model: given.model });
+    if (lane.model && lane.model !== model)
+      fail(`Track is already recorded as written by ${lane.model}`);
+    lane.model = model;
+  }
+  const plan = await planPublication(ctx, lane, revision, given);
+  const beforePush = ctx.config.checks.filter((check) => check.publish);
   if (ctx.options.dryRun)
-    return { dryRun: true, head, base: target.sha, remote };
+    return {
+      dryRun: true,
+      ...revision,
+      remote,
+      ...(ctx.config.pullRequest ? { plan } : {}),
+      ...(beforePush.length ? { checks: beforePush.map((c) => c.name) } : {}),
+    };
+  await runChecks(ctx, lane, beforePush, revision, plan);
   begin(ctx, {
     kind: "publish",
     laneId: id,
@@ -440,8 +468,8 @@ export async function publish(
       branch: lane.branch,
       base: target.ref.replace(/^refs\/heads\//, ""),
       head,
-      title,
-      body,
+      title: plan.title,
+      body: plan.body,
       number: lane.publication?.number,
     });
     checkPull(ctx, lane, p, head, target.sha);
@@ -449,7 +477,8 @@ export async function publish(
   }
   lane.publication = publication;
   complete(ctx, lane);
-  return { publication };
+  if (publication.number) await applyLabels(ctx, publication.number, plan);
+  return { publication, ...(plan.notes.length ? { notes: plan.notes } : {}) };
 }
 export async function ready(ctx: Context, id: string) {
   const lane = laneFor(ctx, id);
@@ -457,6 +486,7 @@ export async function ready(ctx: Context, id: string) {
   await assertOwner(ctx, lane);
   const gh = ctx.host;
   if (!gh) return fail("Only GitHub tracks have draft pull requests");
+  if (lane.hold) fail(`Waiting for a person: ${lane.hold.reason}`);
   const { head, target } = await assertCurrent(ctx, lane);
   const publication = lane.publication;
   if (
@@ -513,21 +543,52 @@ export async function review(
     signature?: string;
     summary?: string;
     body?: string;
+    findings?: string;
+    bundle?: boolean;
   } = {},
 ) {
   const lane = laneFor(ctx, id);
   if (lane.phase !== "active") fail("Track is not active");
   await assertCheckout(ctx, lane, true);
-  const prepared = await evidence(ctx, lane);
+  const { raw, ...prepared } = await evidence(ctx, lane);
+  if (input.findings !== undefined && input.verdict !== "request-changes")
+    throw new LanesError("USAGE", "Findings belong to a request for changes");
+  if (input.bundle && input.verdict)
+    throw new LanesError("USAGE", "A bundle is for preparing a review, without a verdict");
   if (input.summary !== undefined && !input.verdict)
     throw new LanesError("USAGE", "Review summary requires a verdict");
   const summary =
     input.summary === undefined ? undefined : parseSummary(input.summary);
-  if (!input.verdict) return prepared;
+  if (!input.verdict) {
+    const verified = await verification(ctx, lane, prepared.evidence);
+    const sensitive = await sensitiveChanges(ctx, prepared.evidence);
+    const extra = {
+      ...(verified.length ? { verified } : {}),
+      ...(sensitive.length ? { sensitiveChanges: sensitive } : {}),
+      ...(input.bundle || ctx.config.review.roundLimit
+        ? { rounds: roundsOf(ctx, lane, await publicReviews(ctx, lane)) }
+        : {}),
+    };
+    if (!input.bundle) return { ...prepared, ...extra };
+    if (ctx.options.dryRun) return { dryRun: true, evidence: prepared.evidence, ...extra };
+    const bundle = await writeBundle(ctx, lane, prepared.evidence, raw, extra);
+    return { evidence: prepared.evidence, ...extra, bundle };
+  }
   if (input.signature !== prepared.evidence.signature)
     fail("Review signature is missing or stale");
   const actor = await actorFor(ctx.git, ctx.options.actor);
   if (eq(actor, lane.owner)) fail("Owner cannot review own track");
+  const rules = ctx.config.review;
+  let findings: Finding[] = [];
+  if (input.verdict === "approve") {
+    if (rules.requireSummary && !summary)
+      fail("Policy requires --summary with an approval");
+    if (rules.approveAfterChecks) await assertChecked(ctx, lane, prepared.evidence);
+  } else if (input.findings !== undefined) {
+    if (!ctx.host) fail("Findings on lines need a hosted provider");
+    findings = await parseFindings(ctx, prepared.evidence, input.findings);
+  } else if (rules.requireFindings)
+    fail("Policy requires --findings with a request for changes");
   const gh = ctx.host;
   if (!gh) {
     if (
@@ -544,6 +605,7 @@ export async function review(
       signature: prepared.evidence.signature,
       summary,
     });
+    if (input.verdict === "request-changes") lane.rounds = (lane.rounds ?? 0) + 1;
     ctx.save(lane.id);
     return { reviewer: actor, verdict: input.verdict, ...prepared.evidence };
   }
@@ -592,6 +654,7 @@ export async function review(
       head: prepared.evidence.head,
       verdict: input.verdict,
       body: reviewBody,
+      findings,
     });
   } catch (error) {
     if (
@@ -629,6 +692,24 @@ export async function review(
     ...prepared.evidence,
   };
 }
+async function assertChecked(ctx: Context, lane: Lane, ev: Evidence) {
+  const { results } = await checkResults(ctx, lane);
+  const waiting = ctx.config.requiredChecks.filter(
+    (name) => results.find((r) => r.name === name)?.state !== "pass",
+  );
+  for (const { check, required, state } of await verification(ctx, lane, ev))
+    if (required && state !== "pass") waiting.push(check);
+  if (waiting.length)
+    throw new LanesError(
+      "CHECKS_BLOCKED",
+      `Approve after the required checks pass: ${waiting.join(", ")}`,
+      results,
+    );
+  if (ctx.config.requireResolvedThreads && lane.publication?.number) {
+    const count = await ctx.host!.unresolvedThreads(lane.publication.number);
+    if (count) fail(`Approve after the review threads are resolved: ${count}`);
+  }
+}
 export async function checks(ctx: Context, id: string) {
   const lane = laneFor(ctx, id);
   const result = await checkResults(ctx, lane);
@@ -640,6 +721,9 @@ type Assessment = {
   reviews?: Awaited<ReturnType<typeof reviewResults>>;
   unresolvedThreads?: number;
   checks?: Awaited<ReturnType<typeof checkResults>>["results"];
+  verified?: Awaited<ReturnType<typeof verification>>;
+  sensitiveChanges?: string[];
+  rounds?: ReturnType<typeof roundsOf>;
 };
 
 export async function readiness(ctx: Context, id: string) {
@@ -681,6 +765,7 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
     }
   };
   if (lane.pending) block("Recover the pending operation before merge");
+  if (lane.hold) block(`Waiting for a person: ${lane.hold.reason}`);
   if (lane.phase !== "active") fail("Track is not active");
   await inspect(() => assertOwner(ctx, lane));
   if (lane.parent && ctx.state.lanes[lane.parent]?.phase === "active")
@@ -691,6 +776,12 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   if (ctx.host) {
     p = await inspect(() => currentPull(ctx, lane, ev.head, ev.base));
     if (p?.draft) block("Pull request is still a draft");
+    if (p && ctx.config.pullRequest) {
+      const { number } = p;
+      await inspect(async () =>
+        assertPullText(ctx, lane, await ctx.host!.pullText(number)),
+      );
+    }
   } else if (
     ctx.config.requirePublication &&
     (!lane.publication ||
@@ -732,6 +823,23 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
       );
     block("Required checks are not passing");
   }
+  const verified = await verification(ctx, lane, ev);
+  if (report && verified.length) report.verified = verified;
+  if (report) {
+    const sensitive = await sensitiveChanges(ctx, ev);
+    if (sensitive.length) report.sensitiveChanges = sensitive;
+    if (ctx.config.review.roundLimit)
+      report.rounds = await inspect(async () =>
+        roundsOf(ctx, lane, await publicReviews(ctx, lane)),
+      );
+  }
+  for (const { check, required, state } of verified)
+    if (required && state !== "pass")
+      block(
+        state === "fail"
+          ? `Check ${check} failed on this revision`
+          : `Check ${check} has not run on this revision; run tracks verify ${lane.id}`,
+      );
   if (!ctx.host && ctx.config.strategy !== "ff-only")
     block("Local merge supports ff-only");
   if (ctx.host && ctx.config.strategy === "ff-only")

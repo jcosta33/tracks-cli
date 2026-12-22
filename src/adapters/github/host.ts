@@ -3,12 +3,16 @@ import { isAbsolute } from "node:path";
 import type { Identity, Role } from "../../platform/user";
 import { LanesError, checkCancelled } from "../../runtime";
 import type {
+  Finding,
   Host,
   HostedCheck,
   HostedReview,
+  Label,
   MergeStrategy,
   Pull,
+  PullText,
   RemoteGit,
+  ReviewThread,
 } from "../../ports/host";
 
 import { credentialFor, type Credential } from "./credentials";
@@ -50,7 +54,24 @@ const sha = (v: unknown): string => {
     throw new LanesError("github_response", "Malformed GitHub revision");
   return s;
 };
+const threadComments = `nodes { body originalCommit { oid } author { __typename login } }
+  pageInfo { hasNextPage endCursor }`;
 const enc = (s: string) => encodeURIComponent(s);
+const label = (v: unknown): Label => {
+  const l = object(v);
+  return {
+    name: string(l.name),
+    ...(typeof l.description === "string" ? { description: l.description } : {}),
+  };
+};
+// GitHub acts on these words before an issue number, a repository's issue or a full address.
+const closing =
+  /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+|GH-\d+|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)\b/gi;
+export const closingPhrases = (value: string): string[] => value.match(closing) ?? [];
+export function issueLine(id: string, closes: boolean, repository = ""): string {
+  const name = /^\d+$/.test(id) ? `${repository}#${id}` : id;
+  return `${closes ? "Closes" : "Related"} ${name}`;
+}
 
 export const githubScope = (repository: string): readonly string[] => [
   repository.toLowerCase(),
@@ -141,7 +162,13 @@ export class GitHub implements Host {
       apiUrl?: string;
       token?: string;
       // Acts as this account instead of the token from the environment.
-      as?: { identity: Identity; role: Role; simulated: boolean };
+      as?: {
+        identity: Identity;
+        role: Role;
+        simulated: boolean;
+        // Asks for what resolving review threads takes.
+        resolves?: boolean;
+      };
       rulesetsOnly?: boolean;
     } = {},
   ) {
@@ -185,7 +212,7 @@ export class GitHub implements Host {
     this.fetcher = opts.fetcher ?? fetch;
     this.rulesetsOnly = !!opts.rulesetsOnly;
     if (opts.as) {
-      const { identity, role, simulated } = opts.as;
+      const { identity, role, simulated, resolves } = opts.as;
       if (simulated !== loopback)
         throw new LanesError(
           "github_config",
@@ -199,6 +226,7 @@ export class GitHub implements Host {
         repository,
         (path, method, token, body) => this.send(token, path, method, body),
         opts.signal,
+        resolves,
       );
       return;
     }
@@ -453,6 +481,71 @@ export class GitHub implements Host {
       );
     return p;
   }
+  closingPhrases = closingPhrases;
+  issueLine = issueLine;
+  async pullText(n: number): Promise<PullText> {
+    const p = object(await this.request(`${this.root}/pulls/${number(n)}`));
+    return {
+      title: string(p.title),
+      body: p.body == null ? "" : text(p.body),
+      labels: array(p.labels).map(label),
+      ...(p.milestone == null
+        ? {}
+        : { milestone: string(object(p.milestone).title) }),
+    };
+  }
+  async labels(): Promise<Label[]> {
+    return (await this.pages(`${this.root}/labels`)).map(label);
+  }
+  async createLabel(input: { name: string; description: string }) {
+    const created = label(
+      await this.request(`${this.root}/labels`, "POST", {
+        ...input,
+        color: "8250df",
+      }),
+    );
+    if (created.name !== input.name)
+      throw new LanesError("github_identity", "Created label does not match");
+  }
+  private async milestones(): Promise<{ number: number; title: string }[]> {
+    return (await this.pages(`${this.root}/milestones?state=open`)).map((raw) => {
+      const m = object(raw);
+      return { number: number(m.number), title: string(m.title) };
+    });
+  }
+  async openMilestones(): Promise<string[]> {
+    return (await this.milestones()).map((m) => m.title);
+  }
+  async classify(
+    n: number,
+    change: { add: string[]; remove: string[]; milestone?: string },
+  ): Promise<void> {
+    const issue = `${this.root}/issues/${number(n)}`;
+    if (change.add.length)
+      await this.request(`${issue}/labels`, "POST", { labels: change.add });
+    for (const name of change.remove)
+      await this.request(`${issue}/labels/${enc(name)}`, "DELETE");
+    if (change.milestone !== undefined) {
+      const found = (await this.milestones()).find(
+        (m) => m.title === change.milestone,
+      );
+      if (!found)
+        throw new LanesError("github_identity", "The milestone is no longer open");
+      await this.request(issue, "PATCH", { milestone: found.number });
+    }
+    const now = await this.pullText(n);
+    const has = (name: string) =>
+      now.labels.some((l) => l.name.toLowerCase() === name.toLowerCase());
+    if (
+      !change.add.every(has) ||
+      change.remove.some(has) ||
+      (change.milestone !== undefined && now.milestone !== change.milestone)
+    )
+      throw new LanesError(
+        "github_identity",
+        "Labels or milestone could not be verified",
+      );
+  }
   async markReady(
     n: number,
     head: string,
@@ -530,6 +623,125 @@ export class GitHub implements Host {
     }
     return string(object(await this.request("user")).login);
   }
+  private async graphql(query: string, variables: Obj, what: string): Promise<Obj> {
+    const result = object(
+      await this.request("graphql", "POST", { query, variables }),
+    );
+    if (result.errors !== undefined)
+      throw new LanesError("github_response", `GitHub refused to ${what}`);
+    return object(result.data);
+  }
+  async threads(n: number): Promise<ReviewThread[]> {
+    const query = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          reviewThreads(first: 50, after: $after) {
+            nodes {
+              id isResolved path line diffSide
+              comments(first: 100) { ${threadComments} }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }
+    }`;
+    const found: ReviewThread[] = [];
+    let after: string | null = null;
+    for (let page = 0; page < 1000; page++) {
+      const data: Obj = await this.graphql(
+        query,
+        {
+          owner: this.owner,
+          name: this.repo.split("/")[1],
+          number: number(n),
+          after,
+        },
+        "list review threads",
+      );
+      const pull = object(object(data.repository).pullRequest);
+      const threads = object(pull.reviewThreads);
+      for (const raw of array(threads.nodes)) {
+        const thread = object(raw);
+        const nodes = await this.threadComments(string(thread.id), thread.comments);
+        const origin = nodes[0]!.originalCommit;
+        found.push({
+          id: string(thread.id),
+          resolved: bool(thread.isResolved),
+          path: string(thread.path),
+          ...(thread.line == null ? {} : { line: number(thread.line) }),
+          ...(origin == null ? {} : { head: sha(object(origin).oid) }),
+          comments: nodes.map((comment) => {
+            const author = comment.author == null ? undefined : object(comment.author);
+            // GraphQL leaves out the ending that REST gives an App's login.
+            return {
+              ...(author
+                ? {
+                    author: `${string(author.login)}${author.__typename === "Bot" ? "[bot]" : ""}`,
+                  }
+                : {}),
+              body: text(comment.body),
+            };
+          }),
+        });
+      }
+      const info = object(threads.pageInfo);
+      if (!bool(info.hasNextPage)) return found;
+      after = string(info.endCursor);
+    }
+    throw new LanesError("github_response", "Incomplete review thread pagination");
+  }
+  private async threadComments(threadId: string, first: unknown): Promise<Obj[]> {
+    const nodes: Obj[] = [];
+    let connection = object(first);
+    for (let page = 0; page < 1000; page++) {
+      nodes.push(...array(connection.nodes).map(object));
+      const info = object(connection.pageInfo);
+      if (!bool(info.hasNextPage)) {
+        if (!nodes.length)
+          throw new LanesError("github_response", "Incomplete review thread");
+        return nodes;
+      }
+      const data = await this.graphql(
+        `query($threadId: ID!, $after: String!) {
+          node(id: $threadId) {
+            ... on PullRequestReviewThread {
+              comments(first: 100, after: $after) { ${threadComments} }
+            }
+          }
+        }`,
+        { threadId, after: string(info.endCursor) },
+        "list review comments",
+      );
+      connection = object(object(data.node).comments);
+    }
+    throw new LanesError("github_response", "Incomplete review comment pagination");
+  }
+  async reply(threadId: string, body: string): Promise<void> {
+    const data = await this.graphql(
+      `mutation($threadId: ID!, $body: String!) {
+        addPullRequestReviewThreadReply(
+          input: { pullRequestReviewThreadId: $threadId, body: $body }
+        ) { comment { body } }
+      }`,
+      { threadId, body },
+      "reply",
+    );
+    const reply = object(data.addPullRequestReviewThreadReply);
+    if (text(object(reply.comment).body) !== body)
+      throw new LanesError("github_identity", "The reply could not be verified");
+  }
+  async resolveThread(threadId: string): Promise<void> {
+    const data = await this.graphql(
+      `mutation($threadId: ID!) {
+        resolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } }
+      }`,
+      { threadId },
+      "resolve the thread",
+    );
+    const thread = object(object(data.resolveReviewThread).thread);
+    if (thread.id !== threadId || thread.isResolved !== true)
+      throw new LanesError("github_identity", "The thread is not resolved");
+  }
   async unresolvedThreads(n: number): Promise<number> {
     const query = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
       repository(owner: $owner, name: $name) {
@@ -593,6 +805,7 @@ export class GitHub implements Host {
       head: string;
       verdict: "approve" | "request-changes";
       body: string;
+      findings?: Finding[];
     },
   ): Promise<HostedReview> {
     number(n);
@@ -605,6 +818,16 @@ export class GitHub implements Host {
         commit_id: input.head,
         event: input.verdict === "approve" ? "APPROVE" : "REQUEST_CHANGES",
         body: input.body,
+        ...(input.findings?.length
+          ? {
+              comments: input.findings.map((f) => ({
+                path: f.path,
+                line: f.line,
+                side: f.side === "new" ? "RIGHT" : "LEFT",
+                body: f.text,
+              })),
+            }
+          : {}),
       }),
     );
     const result = {

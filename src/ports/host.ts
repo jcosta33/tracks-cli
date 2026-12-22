@@ -14,12 +14,37 @@ export type Pull = {
   draft: boolean;
   nodeId?: string;
 };
+export type Label = { name: string; description?: string };
+export type PullText = {
+  title: string;
+  body: string;
+  labels: Label[];
+  milestone?: string;
+};
 export type HostedReview = {
   reviewer: string;
   association: string;
   head: string;
   state: string;
   body: string;
+};
+// A finding to attach to a changed line, on the new or the old version of the file.
+export type Finding = {
+  path: string;
+  line: number;
+  side: "new" | "old";
+  text: string;
+};
+export type ReviewThread = {
+  id: string;
+  resolved: boolean;
+  path: string;
+  // Undefined when the line is gone from the current change.
+  line?: number;
+  // The revision the thread was started on, unless the service no longer knows it.
+  head?: string;
+  // Oldest first, and complete. A deleted account has no author.
+  comments: { author?: string; body: string }[];
 };
 export type HostedCheck = {
   name: string;
@@ -51,16 +76,33 @@ export interface Host {
     body?: string;
     number?: number;
   }): Promise<Pull>;
+  pullText(n: number): Promise<PullText>;
+  // The phrases that make the service close something once the text lands.
+  closingPhrases(text: string): string[];
+  // One line that names an issue, and closes it when asked to.
+  issueLine(id: string, closes: boolean, repository?: string): string;
+  labels(): Promise<Label[]>;
+  createLabel(label: { name: string; description: string }): Promise<void>;
+  openMilestones(): Promise<string[]>;
+  // Changes only what is named, and leaves other labels alone.
+  classify(
+    n: number,
+    change: { add: string[]; remove: string[]; milestone?: string },
+  ): Promise<void>;
   markReady(n: number, head: string): Promise<{ pull: Pull; changed: boolean }>;
   authenticatedActor(): Promise<string>;
   unresolvedThreads(n: number): Promise<number>;
   reviews(n: number): Promise<HostedReview[]>;
+  threads(n: number): Promise<ReviewThread[]>;
+  reply(threadId: string, body: string): Promise<void>;
+  resolveThread(threadId: string): Promise<void>;
   submitReview(
     n: number,
     input: {
       head: string;
       verdict: "approve" | "request-changes";
       body: string;
+      findings?: Finding[];
     },
   ): Promise<HostedReview>;
   checks(head: string): Promise<HostedCheck[]>;

@@ -3,10 +3,24 @@ import { readdirSync } from "node:fs";
 
 // Each file gets its own process: the suite starts thousands of Git processes, and Bun has
 // crashed on Windows when one process ran them all. Two at a time keeps slow runners honest.
-const files = readdirSync("test")
+const found = readdirSync("test")
   .filter((file) => file.endsWith(".test.ts"))
   .sort();
-if (!files.length) throw new Error("No test files found");
+if (!found.length) throw new Error("No test files found");
+// The slowest first, so that no worker or shard is left with all of them.
+const slow = ["hosted-flow", "base", "ready", "review", "publishing", "closing", "delivery"];
+const rank = (file: string) => {
+  const at = slow.indexOf(file.replace(".test.ts", ""));
+  return at < 0 ? slow.length : at;
+};
+// "--shard 1/2" runs the first of two parts. Together the parts run every file once.
+const [option, value = ""] = process.argv.slice(2);
+const [, part, parts] = /^([1-9])\/([1-9])$/.exec(value) ?? [];
+if (option !== undefined && (option !== "--shard" || !parts || Number(part) > Number(parts)))
+  throw new Error("Usage: test.ts [--shard PART/PARTS]");
+const files = found
+  .sort((a, b) => rank(a) - rank(b))
+  .filter((_, i) => !parts || i % Number(parts) === Number(part) - 1);
 const failed: string[] = [];
 const next = async (): Promise<void> => {
   const file = files.shift();

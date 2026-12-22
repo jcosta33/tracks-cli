@@ -234,7 +234,7 @@ test("ready is a registered command with strict parsing and a provider guard", (
     const help = cmd(d, process.execPath, [cli, "--help"]);
     expect(help.status).toBe(0);
     expect(help.stdout).toContain("publish, ready, review");
-    expect(help.stdout).toContain("  sync|ready|checks");
+    expect(help.stdout).toContain("  sync|ready|findings|resume|checks");
   } finally {
     rmSync(d, { recursive: true, force: true });
     rmSync(d + "-lanes", { recursive: true, force: true });

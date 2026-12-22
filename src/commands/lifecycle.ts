@@ -475,3 +475,25 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
   }
   return fail("Not a local lifecycle operation");
 }
+
+export async function hold(ctx: Context, id: string, reason?: string) {
+  const lane = laneFor(ctx, id);
+  active(lane);
+  await assertOwner(ctx, lane);
+  if (!reason?.trim())
+    throw new LanesError("USAGE", "Say with --reason what a person must decide");
+  const held = { reason: reason.trim(), at: new Date().toISOString() };
+  if (ctx.options.dryRun) return { dryRun: true, id, hold: held };
+  lane.hold = held;
+  ctx.save(id);
+  return { id, hold: held };
+}
+export async function resume(ctx: Context, id: string) {
+  const lane = laneFor(ctx, id);
+  await assertOwner(ctx, lane);
+  const held = lane.hold;
+  if (ctx.options.dryRun) return { dryRun: true, id, resumed: !!held };
+  delete lane.hold;
+  if (held) ctx.save(id);
+  return { id, resumed: !!held };
+}

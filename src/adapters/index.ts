@@ -3,12 +3,18 @@ import { roles, type Role, type UserRepository } from "../platform/user";
 import type { Host } from "../ports/host";
 import type { Tracker } from "../ports/tracker";
 import { LanesError, type Options } from "../runtime";
-import { GitHub, assertGitHubRemote, githubScope } from "./github/host";
+import {
+  GitHub,
+  assertGitHubRemote,
+  closingPhrases,
+  githubScope,
+  issueLine,
+} from "./github/host";
 import { GitHubIssues } from "./github/issues";
 
 // The account to act as. Without identities in the user configuration, the environment's token
 // is used for everything.
-function accountFor(user: UserRepository | undefined, role: Role) {
+function accountFor(user: UserRepository | undefined, role: Role, resolves = false) {
   if (!user?.identities) return {};
   const identity = user.identities[role];
   if (!identity)
@@ -16,13 +22,14 @@ function accountFor(user: UserRepository | undefined, role: Role) {
       "github_auth",
       `Configure the ${role} identity for ${user.repository}`,
     );
-  return { as: { identity, role, simulated: user.simulated } };
+  return { as: { identity, role, simulated: user.simulated, resolves } };
 }
 export function hostFor(
   config: Config,
   options: Options,
   user?: UserRepository,
   role: Role = "author",
+  resolves = false,
 ): Host | undefined {
   if (config.provider !== "github") return undefined;
   const repository = config.repository!;
@@ -33,7 +40,7 @@ export function hostFor(
     (client ??= new GitHub(repository, {
       signal: options.signal,
       rulesetsOnly: config.protectedBy === "rulesets",
-      ...accountFor(user, role),
+      ...accountFor(user, role, resolves),
     }));
   return {
     name: "github",
@@ -49,10 +56,20 @@ export function hostFor(
     pull: async (n) => github().pull(n),
     findPull: async (branch) => github().findPull(branch),
     publish: async (input) => github().publish(input),
+    pullText: async (n) => github().pullText(n),
+    closingPhrases,
+    issueLine,
+    labels: async () => github().labels(),
+    createLabel: async (label) => github().createLabel(label),
+    openMilestones: async () => github().openMilestones(),
+    classify: async (n, change) => github().classify(n, change),
     markReady: async (n, head) => github().markReady(n, head),
     authenticatedActor: async () => github().authenticatedActor(),
     unresolvedThreads: async (n) => github().unresolvedThreads(n),
     reviews: async (n) => github().reviews(n),
+    threads: async (n) => github().threads(n),
+    reply: async (threadId, body) => github().reply(threadId, body),
+    resolveThread: async (threadId) => github().resolveThread(threadId),
     submitReview: async (n, input) => github().submitReview(n, input),
     checks: async (head) => github().checks(head),
     branchHead: async (branch) => github().branchHead(branch),
