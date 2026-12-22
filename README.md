@@ -298,6 +298,40 @@ Hosting tokens are removed from the environment. The commands come from trusted 
 usually run code from the track, so a result shows what happened on this machine. It is no
 substitute for a check on the host.
 
+### Delivery
+
+These settings decide what a merge on GitHub needs and leaves behind. All are off by default.
+
+```toml
+[delivery]
+receipt = true                # leave a comment on the pull request before merging
+requireReport = true          # merge needs --report; needs receipt
+pullRequestMessage = true     # commit message: "title (#number)" and the pull request's text
+checksFrom = "github-actions" # required checks count only from this GitHub App
+closeIssue = true             # close the track's issue after the merge; needs [tracker]
+```
+
+The report says what someone tried on the exact revision that lands, and what nobody tried:
+
+```sh
+tracks merge example --report '{
+  "head": "FULL_COMMIT_SHA",
+  "tested": [{"action": "Pressed play", "observed": "Heard the note"}],
+  "untested": [{"behavior": "Bluetooth output", "reason": "No speaker here"}]
+}'
+```
+
+`--report @FILE` reads a file. Tracks checks the report's shape and revision. It cannot check that
+the report is true. The receipt shows the report, the number of approvals and the checks Tracks ran.
+If GitHub then refuses the merge, the next `tracks merge` finds the receipt and needs no new report,
+unless the evidence changed.
+
+A required check with the right name from somewhere else shows as `untrusted` and blocks the merge.
+A failed check shows the host's `reason`, such as `timed_out`.
+
+Tracks closes the issue only when the pull request has the line that closes it, so
+`--link relates` leaves it open. A failure to close it appears in the result and never undoes a merge.
+
 ### Stacks
 
 `tracks open ID --parent OTHER` starts a track on top of another. When the parent has merged, run

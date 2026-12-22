@@ -53,7 +53,6 @@ export type Command =
         | "ready"
         | "readiness"
         | "checks"
-        | "merge"
         | "cleanup";
       id: string;
     }
@@ -78,6 +77,7 @@ export type Command =
       summary?: string;
     }
   | { kind: "confirm"; id: string; thread?: string }
+  | { kind: "merge"; id: string; report?: string }
   | { kind: "hold"; id: string; reason?: string };
 export type RunResults = {
   issue: Awaited<ReturnType<typeof issue>>;
@@ -245,7 +245,7 @@ async function runCommand(command: Command, options: Options) {
       case "checks":
         return checks(ctx, command.id);
       case "merge":
-        return merge(ctx, command.id);
+        return merge(ctx, command.id, command);
       case "recover": {
         if (id !== undefined) laneFor(ctx, id);
         if (!pending) return { pending: null, status: await status(ctx) };

@@ -225,6 +225,22 @@ export class GitHubIssues implements Tracker {
       },
     ];
   }
+  async close(id: string): Promise<void> {
+    const path = `${this.api.root}/issues/${this.number(id)}`;
+    const found = object(await this.api.request(path), "issue");
+    if (found.pull_request !== undefined)
+      throw new LanesError("TRACKER_STATE", `${id} is a pull request, not an issue`);
+    if (found.state === "closed") return;
+    const closed = object(
+      await this.api.request(path, "PATCH", {
+        state: "closed",
+        state_reason: "completed",
+      }),
+      "issue",
+    );
+    if (closed.state !== "closed")
+      throw new LanesError("github_response", "GitHub did not close the issue");
+  }
   async comment(id: string, body: string): Promise<{ id: string }> {
     const created = object(
       await this.api.request(

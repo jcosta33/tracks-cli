@@ -31,6 +31,19 @@ export type Config = {
   pullRequest?: PullRequestRules;
   checks: Check[];
   review: ReviewRules;
+  delivery: DeliveryRules;
+};
+export type DeliveryRules = {
+  // A merge needs a report of what was tried by hand on the revision that lands.
+  requireReport: boolean;
+  // Leave a comment on the pull request that says what was checked before it landed.
+  receipt: boolean;
+  // Use the pull request's title and body as the commit message.
+  pullRequestMessage: boolean;
+  // The only program whose required checks count.
+  checksFrom?: string;
+  // Close the issue that the pull request closes, whether or not the service does.
+  closeIssue: boolean;
 };
 export type ReviewRules = {
   // Files at the merge base that a reviewer gets beside the patch.
@@ -101,6 +114,7 @@ const keys = new Set([
   "pullRequest",
   "checks",
   "review",
+  "delivery",
 ]);
 export const repositoryName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
@@ -337,6 +351,24 @@ function parseReview(raw: unknown): ReviewRules {
     approveAfterChecks: flag(data.approveAfterChecks, "review approveAfterChecks"),
   };
 }
+function parseDelivery(raw: unknown): DeliveryRules {
+  const data = table(raw, "delivery", [
+    "requireReport",
+    "receipt",
+    "pullRequestMessage",
+    "checksFrom",
+    "closeIssue",
+  ]);
+  if (data.checksFrom !== undefined && !oneLine(data.checksFrom))
+    bad("Invalid delivery checksFrom");
+  return {
+    requireReport: flag(data.requireReport, "delivery requireReport"),
+    receipt: flag(data.receipt, "delivery receipt"),
+    pullRequestMessage: flag(data.pullRequestMessage, "delivery pullRequestMessage"),
+    ...(data.checksFrom === undefined ? {} : { checksFrom: data.checksFrom as string }),
+    closeIssue: flag(data.closeIssue, "delivery closeIssue"),
+  };
+}
 function parseChecks(raw: unknown): Check[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) return bad("Invalid checks");
@@ -489,6 +521,15 @@ export function parseConfig(text: string, root: string): Config {
     data.tracker === undefined
   )
     bad("Taking labels or a milestone from the issue needs a [tracker]");
+  const delivery = parseDelivery(data.delivery ?? {});
+  if (provider === "local" && Object.values(delivery).some(Boolean))
+    bad("delivery needs a provider that has pull requests");
+  if (delivery.closeIssue && data.tracker === undefined)
+    bad("closeIssue needs a [tracker]");
+  if (delivery.requireReport && !delivery.receipt)
+    bad("requireReport needs receipt, which is where the report goes");
+  if (delivery.pullRequestMessage && strategy === "rebase")
+    bad("A rebase keeps the commit messages, so pullRequestMessage does not apply");
   const review = parseReview(data.review ?? {});
   if (provider === "local" && review.requireFindings)
     bad("requireFindings needs a provider with review threads");
@@ -519,6 +560,7 @@ export function parseConfig(text: string, root: string): Config {
     protectedBy,
     checks: parseChecks(data.checks),
     review,
+    delivery,
     ...(pullRequest ? { pullRequest } : {}),
     ...(data.commit === undefined ? {} : { commit: parseCommit(data.commit) }),
     ...(data.tracker === undefined

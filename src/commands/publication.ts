@@ -42,7 +42,7 @@ const rulesOf = (ctx: Context): PullRequestRules =>
     labels: { fromIssue: false, exclude: [], types: {}, model: false },
     milestoneFromIssue: false,
   };
-function linkLine(ctx: Context, lane: Lane, closes: boolean): string {
+export function linkLine(ctx: Context, lane: Lane, closes: boolean): string {
   const { tracker, repository } = ctx.config;
   const elsewhere =
     tracker && repository && !same(tracker.repository, repository)

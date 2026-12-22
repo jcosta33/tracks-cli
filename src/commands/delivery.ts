@@ -23,6 +23,7 @@ import {
 } from "./context";
 import { runChecks, verification } from "./checks";
 import { trackDetails } from "./naming";
+import { finishIssue, leaveReceipt, parseReport } from "./receipt";
 import {
   eligible,
   parseFindings,
@@ -295,10 +296,11 @@ async function currentPull(
   checkPull(ctx, lane, p, head, base, ready);
   return p;
 }
+type CheckResult = { name: string; state: string; reason?: string };
 async function checkResults(
   ctx: Context,
   lane: Lane,
-): Promise<{ head: string; results: Array<{ name: string; state: string }> }> {
+): Promise<{ head: string; results: CheckResult[] }> {
   const head = await assertCheckout(ctx, lane);
   let current = true;
   try {
@@ -306,7 +308,7 @@ async function checkResults(
   } catch {
     current = false;
   }
-  const results: Array<{ name: string; state: string }> = [];
+  const results: CheckResult[] = [];
   if (!ctx.host) {
     const names = new Set([
       "clean-worktree",
@@ -335,6 +337,17 @@ async function checkResults(
     ]);
     for (const name of names) {
       const matches = all.filter((c) => c.name === name);
+      const source = ctx.config.delivery.checksFrom;
+      // Anyone who can write a commit status can use any name.
+      const foreign =
+        source !== undefined &&
+        ctx.config.requiredChecks.includes(name) &&
+        matches.some((c) => c.app !== source);
+      const reason = foreign
+        ? `reported by ${matches.map((c) => c.app ?? "a commit status").join(", ")}, not only by ${source}`
+        : matches.length === 1
+          ? matches[0]!.reason
+          : undefined;
       results.push({
         name,
         state:
@@ -342,7 +355,10 @@ async function checkResults(
             ? "missing"
             : matches.length !== 1
               ? "ambiguous"
-              : matches[0]!.state,
+              : foreign
+                ? "untrusted"
+                : matches[0]!.state,
+        ...(reason ? { reason } : {}),
       });
     }
   }
@@ -924,11 +940,26 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   return { ev, reviews, checked, p, localRef, hostedPushDigest, preflight };
 }
 
-export async function merge(ctx: Context, id: string) {
+export async function merge(
+  ctx: Context,
+  id: string,
+  input: { report?: string } = {},
+) {
   const lane = laneFor(ctx, id);
   const { ev, reviews, checked, p, localRef, hostedPushDigest, preflight } =
     await prepareMerge(ctx, lane);
   if (!reviews || !checked) return fail("Merge assessment incomplete");
+  const { delivery } = ctx.config;
+  if (input.report !== undefined && !delivery.receipt)
+    throw new LanesError("USAGE", "--report needs receipt in the policy's [delivery]");
+  const report =
+    input.report === undefined ? undefined : parseReport(input.report, ev.head);
+  if (p) await leaveReceipt(ctx, lane, ev, p, reviews.approvals, report);
+  const text =
+    p && (delivery.pullRequestMessage || delivery.closeIssue)
+      ? await ctx.host!.pullText(p.number)
+      : undefined;
+  if (text && ctx.config.pullRequest) assertPullText(ctx, lane, text);
   if (ctx.options.dryRun)
     return {
       dryRun: true,
@@ -973,6 +1004,9 @@ export async function merge(ctx: Context, id: string) {
           base: p!.base,
           ...(ctx.config.requireCurrentBase ? { baseHead: ev.base } : {}),
         },
+        text && delivery.pullRequestMessage
+          ? { title: `${text.title} (#${p!.number})`, body: text.body }
+          : undefined,
       )
     ).sha;
     const merged = await gh.pull(p!.number);
@@ -1012,7 +1046,7 @@ export async function merge(ctx: Context, id: string) {
   lane.phase = "merged";
   lane.merged = { head: ev.head, result, onto };
   complete(ctx, lane);
-  return { head: ev.head, result };
+  return { head: ev.head, result, ...(await finishIssue(ctx, lane, text)) };
 }
 export async function recoverDelivery(ctx: Context, pending: Pending) {
   const lane = laneFor(ctx, pending.laneId);
@@ -1194,7 +1228,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
     lane.phase = "merged";
     lane.merged = { head: pending.before, result, onto };
     complete(ctx, lane);
-    return { recovered: "merged", result };
+    return { recovered: "merged", result, ...(await finishIssue(ctx, lane)) };
   }
   return fail("Pending delivery operation cannot be safely reconciled");
 }

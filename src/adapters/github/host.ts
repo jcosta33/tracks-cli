@@ -6,6 +6,7 @@ import type {
   Finding,
   Host,
   HostedCheck,
+  HostedComment,
   HostedReview,
   Label,
   MergeStrategy,
@@ -623,6 +624,23 @@ export class GitHub implements Host {
     }
     return string(object(await this.request("user")).login);
   }
+  async comments(n: number): Promise<HostedComment[]> {
+    const entries = await this.pages(`${this.root}/issues/${number(n)}/comments`);
+    return entries.map((raw) => {
+      const c = object(raw);
+      return {
+        ...(c.user == null ? {} : { author: string(object(c.user).login) }),
+        body: c.body == null ? "" : text(c.body),
+      };
+    });
+  }
+  async comment(n: number, body: string): Promise<void> {
+    const written = object(
+      await this.request(`${this.root}/issues/${number(n)}/comments`, "POST", { body }),
+    );
+    if (text(written.body) !== body)
+      throw new LanesError("github_identity", "The comment could not be verified");
+  }
   private async graphql(query: string, variables: Obj, what: string): Promise<Obj> {
     const result = object(
       await this.request("graphql", "POST", { query, variables }),
@@ -871,6 +889,10 @@ export class GitHub implements Host {
               : conclusion === "success"
                 ? ("pass" as const)
                 : ("fail" as const),
+          ...(status === "completed" && conclusion !== "success"
+            ? { reason: String(conclusion) }
+            : {}),
+          ...(r.app == null ? {} : { app: string(object(r.app).slug) }),
         };
       }),
       ...statuses.map((raw) => {
@@ -885,6 +907,7 @@ export class GitHub implements Host {
               : state === "pending"
                 ? ("pending" as const)
                 : ("fail" as const),
+          ...(state === "success" || state === "pending" ? {} : { reason: state }),
         };
       }),
     ];
@@ -1049,6 +1072,7 @@ export class GitHub implements Host {
     head: string,
     strategy: MergeStrategy,
     expected: { base: string; baseHead?: string },
+    message?: { title: string; body: string },
   ): Promise<{ sha: string }> {
     number(n);
     sha(head);
@@ -1099,6 +1123,9 @@ export class GitHub implements Host {
       await this.request(`${this.root}/pulls/${n}/merge`, "PUT", {
         sha: head,
         merge_method: strategy,
+        ...(message
+          ? { commit_title: message.title, commit_message: message.body }
+          : {}),
       }),
     );
     if (result.merged !== true)

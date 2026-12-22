@@ -19,7 +19,8 @@ Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready
   repair ID --thread THREAD --summary TEXT [--commit SHA]
   confirm ID [--thread THREAD]
   hold ID --reason TEXT
-  sync|ready|findings|resume|checks|readiness|merge|cleanup ID
+  sync|ready|findings|resume|checks|readiness|cleanup ID
+  merge ID [--report JSON|@FILE]
   recover [ID]
 Global: --repo PATH  --actor ACTOR  --dry-run  --json  --non-interactive  --help  --version
 `;
@@ -59,6 +60,7 @@ function parse(args: string[]): {
     "thread",
     "commit",
     "reason",
+    "report",
   ]);
   const booleans = new Set([
     "json",
@@ -128,7 +130,7 @@ function parse(args: string[]): {
     resume: [],
     readiness: [],
     checks: [],
-    merge: [],
+    merge: ["report"],
     cleanup: [],
   };
   if (flags.has("help") || flags.has("version")) {
@@ -260,6 +262,9 @@ function parse(args: string[]): {
     case "confirm":
       command = { kind, id, thread: str("thread") };
       break;
+    case "merge":
+      command = { kind, id, report: str("report") };
+      break;
     case "hold":
       command = { kind, id, reason: str("reason") };
       break;
@@ -269,7 +274,6 @@ function parse(args: string[]): {
     case "ready":
     case "readiness":
     case "checks":
-    case "merge":
     case "cleanup":
       command = { kind, id };
       break;

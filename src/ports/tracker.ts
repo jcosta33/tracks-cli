@@ -37,6 +37,8 @@ export interface Tracker {
   // Reads the issue right before writing. Unless it is open and in the expected state, throws
   // TRACKER_STATE without writing. Services without a conditional write leave a short gap.
   setState(id: string, state: WorkState, expected: WorkState): Promise<void>;
+  // Closes the issue as done. A closed issue stays as it is.
+  close(id: string): Promise<void>;
   comment(id: string, body: string): Promise<{ id: string }>;
   editComment(commentId: string, body: string): Promise<void>;
   deleteComment(commentId: string): Promise<void>;
