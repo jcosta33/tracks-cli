@@ -28,6 +28,7 @@ test("delivery policy is strict", () => {
   });
   for (const bad of ["requireReport=true", "closeIssue=true", "receipt=1", 'checksFrom=""', "other=true"])
     expect(() => parse(`[delivery]\n${bad}`)).toThrow();
+  expect(() => parse('[delivery]\nchecksFrom="github-actions"')).toThrow("requiredChecks");
   expect(() => parse("[delivery]\nreceipt=true", 'provider="local"')).toThrow();
   expect(() =>
     parse("[delivery]\npullRequestMessage=true", 'provider="github"\nrepository="a/b"\nstrategy="rebase"'),
@@ -44,7 +45,7 @@ test("a merge leaves a receipt with what was tried and closes the issue", () =>
       as({ kind: "merge", id, ...(report ? { report: JSON.stringify(report) } : {}) }, "owner", dryRun);
     const report = {
       head,
-      tested: [{ action: "Pressed play", observed: "Heard\n a note" }],
+      tested: [{ action: "Pressed play", observed: "Heard\n a note <!--" }],
       untested: [{ behavior: "Bluetooth", reason: "No speaker here" }],
     };
 
@@ -59,7 +60,14 @@ test("a merge leaves a receipt with what was tried and closes the issue", () =>
     expect(await gate()).toMatchObject({ state: "fail", reason: "timed_out" });
     host.checks = [{ name: "Gate", conclusion: "success", app: "github-actions" }];
 
+    expect(await as({ kind: "readiness", id })).toMatchObject({ ready: true, requireReport: true });
     await expect(merge()).rejects.toThrow("requires --report");
+    // GitHub would act on this from the commit message, although nobody sees a link here.
+    const text = host.body;
+    host.body += "\n\n```\nCloses #5\n```";
+    await expect(merge(report)).rejects.toThrow("reword");
+    expect(await as({ kind: "readiness", id })).toMatchObject({ ready: false });
+    host.body = `${text}\n\n<!-- like Closes #5 -->`;
     await expect(merge({ ...report, head: "a".repeat(40) })).rejects.toThrow("would land");
     await expect(merge({ ...report, tested: [{ action: "x" }] })).rejects.toThrow("exactly action and observed");
     await expect(merge({ head, tested: [], untested: [] })).rejects.toThrow("empty");
@@ -80,9 +88,9 @@ test("a merge leaves a receipt with what was tried and closes the issue", () =>
     expect(await merge()).toMatchObject({ head, issue: { id: "12", closed: true } });
     expect(host.comments).toHaveLength(2);
     expect(host.comments[1]!.body).toContain(
-      `Delivering ${head}, with 1 current approval.\n\n**Tried by hand**\n\n- Pressed play: Heard a note\n\n**Not tried**\n\n- Bluetooth: No speaker here\n`,
+      `Delivering ${head}, with 1 current approval.\n\n**Tried by hand**\n\n- Pressed play: Heard a note &lt;!--\n\n**Not tried**\n\n- Bluetooth: No speaker here\n`,
     );
-    expect(host.message).toEqual({ title: "feat: play (#1)", body: host.body });
+    expect(host.message).toEqual({ title: "feat: play (#1)", body: text });
     expect(host.issue.state).toBe("closed");
     expect(git(repo, "rev-parse", "HEAD")).not.toBe(head);
   }, { issue: "12" }), 60000);
@@ -90,7 +98,8 @@ test("a merge leaves a receipt with what was tried and closes the issue", () =>
 test("an issue that cannot be closed does not undo a merge", () =>
   scenario("merge", policy.replace("requireReport=true\n", ""), async ({ host, as }) => {
     host.checks = [{ name: "Gate", conclusion: "success", app: "github-actions" }];
-    host.body = "Closes #12";
+    // As GitHub returns a text that was edited in the browser.
+    host.body = "```\r\nx\r\n```\r\nCloses #12";
     host.issue.locked = true;
     await approve(as);
     host.interrupt = true;
@@ -105,7 +114,7 @@ test("an issue that cannot be closed does not undo a merge", () =>
 test("an issue the change only relates to stays open", () =>
   scenario("squash", policy, async ({ host, as, git, path }) => {
     host.checks = [{ name: "Gate", conclusion: "success", app: "github-actions" }];
-    host.body = "Related #12";
+    host.body = "Related #12\n\n<!--\nCloses #12\n-->";
     await approve(as);
     const folder = await mkdtemp(join(tmpdir(), "tracks-report-"));
     const file = join(folder, "report.json");
@@ -122,4 +131,22 @@ test("an issue the change only relates to stays open", () =>
     });
     expect(host.issue.state).toBe("open");
     await rm(folder, { recursive: true });
+  }, { issue: "12" }), 60000);
+
+test("an interruption while closing the issue is recovered", () =>
+  scenario("squash", policy.replace("requireReport=true\n", ""), async ({ host, as }) => {
+    host.checks = [{ name: "Gate", conclusion: "success", app: "github-actions" }];
+    host.body = "Closes #12";
+    await approve(as);
+    const stop = new AbortController();
+    host.onIssue = () => stop.abort();
+    await expect(
+      as({ kind: "merge", id }, "owner", false, stop.signal),
+    ).rejects.toThrow();
+    host.onIssue = undefined;
+    expect(host.issue.state).toBe("open");
+    expect(await as({ kind: "recover", id })).toMatchObject({
+      recovered: "merged",
+      issue: { id: "12", closed: true },
+    });
   }, { issue: "12" }), 60000);

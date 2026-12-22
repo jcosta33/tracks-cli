@@ -3,7 +3,7 @@ import type { Evidence, Lane } from "../platform/state";
 import type { PullText } from "../ports/host";
 import { LanesError } from "../runtime";
 import type { Context } from "./context";
-import { linkLine } from "./publication";
+import { linkLine, visible } from "./publication";
 
 export type Report = {
   head: string;
@@ -46,7 +46,20 @@ export function parseReport(raw: string, head: string): Report {
     );
   return value as Report;
 }
-const item = (text: string) => `- ${text.trim().replace(/\s*\n\s*/g, " ")}`;
+// One line, without HTML that could hide the lines after it.
+const item = (text: string) =>
+  `- ${text.trim().replace(/\s*\n\s*/g, " ").replaceAll("<", "&lt;")}`;
+// The service reads closing words in a commit message without knowing Markdown.
+export function commitMessage(ctx: Context, number: number, text: PullText): PullText {
+  const body = text.body.replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?(-->|$)/g, "").trim();
+  const count = (part: string) => ctx.host!.closingPhrases(part).length;
+  if (count(text.title) || count(body) !== count(visible(text.body)))
+    throw new LanesError(
+      "DELIVERY_BLOCKED",
+      "The pull request's title or a code block in its text would close an issue from the commit message; reword it",
+    );
+  return { ...text, title: `${text.title} (#${number})`, body };
+}
 function render(ev: Evidence, lane: Lane, approvals: number, report?: Report): string {
   const part = (heading: string, lines: string[]) =>
     lines.length ? [`**${heading}**`, "", ...lines, ""] : [];
@@ -93,18 +106,19 @@ export async function leaveReceipt(
   if (own.some((c) => c.body.trimEnd() === body) || ctx.options.dryRun) return;
   await host.comment(pull.number, body);
 }
-// The change has landed, so whatever happens here is reported and never fails the merge.
+// The change has landed, so a refusal here is reported and never fails the merge. The journal is
+// still open, so recovery repeats this after an interruption.
 export async function finishIssue(ctx: Context, lane: Lane, text?: PullText) {
   if (!ctx.config.delivery.closeIssue || !lane.issue) return {};
   const id = lane.issue;
   try {
     const found = text ?? (await ctx.host!.pullText(lane.publication!.number!));
-    if (!found.body.split(/\r?\n/).some((l) => l.trim() === linkLine(ctx, lane, true)))
+    if (!visible(found.body).split("\n").some((l) => l.trim() === linkLine(ctx, lane, true)))
       return { issue: { id, closed: false, note: "The pull request does not close it" } };
     await ctx.tracker().close(id);
     return { issue: { id, closed: true } };
   } catch (error) {
-    if (!(error instanceof LanesError)) throw error;
+    if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
     return {
       issue: {
         id,

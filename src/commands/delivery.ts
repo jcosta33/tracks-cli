@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { actorFor } from "../platform/config";
-import type { Finding, HostedReview, MergeStrategy, Pull } from "../ports/host";
+import type { Finding, HostedReview, MergeStrategy, Pull, PullText } from "../ports/host";
 import { LanesError } from "../runtime";
 import {
   validSummary,
@@ -23,7 +23,7 @@ import {
 } from "./context";
 import { runChecks, verification } from "./checks";
 import { trackDetails } from "./naming";
-import { finishIssue, leaveReceipt, parseReport } from "./receipt";
+import { commitMessage, finishIssue, leaveReceipt, parseReport } from "./receipt";
 import {
   eligible,
   parseFindings,
@@ -760,6 +760,7 @@ export async function readiness(ctx: Context, id: string) {
     requiredApprovals: ctx.config.approvals,
     requiredChecks: ctx.config.requiredChecks,
     requireResolvedThreads: ctx.config.requireResolvedThreads,
+    ...(ctx.config.delivery.requireReport ? { requireReport: true } : {}),
     ...report,
   };
 }
@@ -789,14 +790,20 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   const { evidence: ev } = await evidence(ctx, lane);
   if (report) report.evidence = ev;
   let p: Pull | undefined;
+  let text: PullText | undefined;
+  let message: PullText | undefined;
   if (ctx.host) {
     p = await inspect(() => currentPull(ctx, lane, ev.head, ev.base));
     if (p?.draft) block("Pull request is still a draft");
-    if (p && ctx.config.pullRequest) {
+    const { pullRequestMessage, closeIssue } = ctx.config.delivery;
+    if (p && (ctx.config.pullRequest || pullRequestMessage || closeIssue)) {
       const { number } = p;
-      await inspect(async () =>
-        assertPullText(ctx, lane, await ctx.host!.pullText(number)),
-      );
+      text = await inspect(() => ctx.host!.pullText(number));
+      const found = text;
+      if (found && ctx.config.pullRequest)
+        await inspect(async () => assertPullText(ctx, lane, found));
+      if (found && pullRequestMessage)
+        message = await inspect(async () => commitMessage(ctx, number, found));
     }
   } else if (
     ctx.config.requirePublication &&
@@ -937,7 +944,7 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
     }
   };
   await preflight();
-  return { ev, reviews, checked, p, localRef, hostedPushDigest, preflight };
+  return { ev, reviews, checked, p, text, message, localRef, hostedPushDigest, preflight };
 }
 
 export async function merge(
@@ -946,7 +953,7 @@ export async function merge(
   input: { report?: string } = {},
 ) {
   const lane = laneFor(ctx, id);
-  const { ev, reviews, checked, p, localRef, hostedPushDigest, preflight } =
+  const { ev, reviews, checked, p, text, message, localRef, hostedPushDigest, preflight } =
     await prepareMerge(ctx, lane);
   if (!reviews || !checked) return fail("Merge assessment incomplete");
   const { delivery } = ctx.config;
@@ -955,11 +962,6 @@ export async function merge(
   const report =
     input.report === undefined ? undefined : parseReport(input.report, ev.head);
   if (p) await leaveReceipt(ctx, lane, ev, p, reviews.approvals, report);
-  const text =
-    p && (delivery.pullRequestMessage || delivery.closeIssue)
-      ? await ctx.host!.pullText(p.number)
-      : undefined;
-  if (text && ctx.config.pullRequest) assertPullText(ctx, lane, text);
   if (ctx.options.dryRun)
     return {
       dryRun: true,
@@ -1004,9 +1006,7 @@ export async function merge(
           base: p!.base,
           ...(ctx.config.requireCurrentBase ? { baseHead: ev.base } : {}),
         },
-        text && delivery.pullRequestMessage
-          ? { title: `${text.title} (#${p!.number})`, body: text.body }
-          : undefined,
+        message,
       )
     ).sha;
     const merged = await gh.pull(p!.number);
@@ -1043,10 +1043,11 @@ export async function merge(
     });
     if (result !== ev.head) fail("Local merge result could not be verified");
   }
+  const finished = await finishIssue(ctx, lane, text);
   lane.phase = "merged";
   lane.merged = { head: ev.head, result, onto };
   complete(ctx, lane);
-  return { head: ev.head, result, ...(await finishIssue(ctx, lane, text)) };
+  return { head: ev.head, result, ...finished };
 }
 export async function recoverDelivery(ctx: Context, pending: Pending) {
   const lane = laneFor(ctx, pending.laneId);
@@ -1225,10 +1226,11 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       }
       result = pending.before;
     } else return fail("Merge outcome is unknown");
+    const finished = await finishIssue(ctx, lane);
     lane.phase = "merged";
     lane.merged = { head: pending.before, result, onto };
     complete(ctx, lane);
-    return { recovered: "merged", result, ...(await finishIssue(ctx, lane)) };
+    return { recovered: "merged", result, ...finished };
   }
   return fail("Pending delivery operation cannot be safely reconciled");
 }

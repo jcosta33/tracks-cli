@@ -307,7 +307,7 @@ These settings decide what a merge on GitHub needs and leaves behind. All are of
 receipt = true                # leave a comment on the pull request before merging
 requireReport = true          # merge needs --report; needs receipt
 pullRequestMessage = true     # commit message: "title (#number)" and the pull request's text
-checksFrom = "github-actions" # required checks count only from this GitHub App
+checksFrom = "github-actions" # checks in requiredChecks count only from this GitHub App
 closeIssue = true             # close the track's issue after the merge; needs [tracker]
 ```
 
@@ -324,13 +324,17 @@ tracks merge example --report '{
 `--report @FILE` reads a file. Tracks checks the report's shape and revision. It cannot check that
 the report is true. The receipt shows the report, the number of approvals and the checks Tracks ran.
 If GitHub then refuses the merge, the next `tracks merge` finds the receipt and needs no new report,
-unless the evidence changed.
+unless the evidence changed. `tracks readiness` shows `requireReport` when policy asks for one.
+
+The commit message leaves out HTML comments. Tracks refuses a title or code block that would close an
+issue from there, because GitHub does not read Markdown in commit messages.
 
 A required check with the right name from somewhere else shows as `untrusted` and blocks the merge.
 A failed check shows the host's `reason`, such as `timed_out`.
 
 Tracks closes the issue only when the pull request has the line that closes it, so
-`--link relates` leaves it open. A failure to close it appears in the result and never undoes a merge.
+`--link relates` leaves it open. With [separate accounts](#accounts-and-trusted-policy) the operator
+closes it. A failure to close it appears in the result and never undoes a merge.
 
 ### Stacks
 
@@ -426,7 +430,7 @@ appId = "124"
 installationId = "457"
 privateKeyFile = "/home/jo/keys/reviewer.pem"
 
-[repositories.identities.operator]    # claims and releases issues
+[repositories.identities.operator]    # claims, releases and closes issues
 login = "jo"
 command = ["gh", "auth", "token", "--user", "jo"]
 ```

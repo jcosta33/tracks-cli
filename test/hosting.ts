@@ -16,6 +16,8 @@ type Host = {
   checks: { name: string; app?: string; conclusion: string }[];
   // The issue the track may name, and whether GitHub lets anyone close it.
   issue: { state: string; locked: boolean };
+  // Runs while the issue is being read.
+  onIssue?: () => void;
   // The commit message the merge asked for.
   message?: { title: string; body: string };
 };
@@ -34,7 +36,7 @@ export async function scenario(
     show: (file: string) => string;
     // Drops the newest base commit on the host only.
     rewindBase: () => void;
-    as: (command: Parameters<typeof run>[0], actor?: string, dryRun?: boolean) => Promise<any>;
+    as: (command: Parameters<typeof run>[0], actor?: string, dryRun?: boolean, signal?: AbortSignal) => Promise<any>;
   }) => Promise<void>,
   details: { issue?: string } = {},
 ) {
@@ -166,7 +168,10 @@ export async function scenario(
         host.comments.push({ user: { login: user }, body: input.body });
         return Response.json({ body: input.body });
       }
-      if (call === "GET /issues/12") return Response.json(host.issue);
+      if (call === "GET /issues/12") {
+        host.onIssue?.();
+        return Response.json(host.issue);
+      }
       if (call === "PATCH /issues/12") {
         if (host.issue.locked) return Response.json({}, { status: 403 });
         expect(input).toEqual({ state: "closed", state_reason: "completed" });
@@ -208,9 +213,9 @@ export async function scenario(
     );
     git(repo, "push", "-u", "origin", "main");
     git(root, "clone", "-q", bare, other);
-    const as = (command: Parameters<typeof run>[0], actor = "owner", dryRun = false) => {
+    const as = (command: Parameters<typeof run>[0], actor = "owner", dryRun = false, signal?: AbortSignal) => {
       user = actor;
-      return run(command, { cwd: repo, actor, dryRun }) as Promise<any>;
+      return run(command, { cwd: repo, actor, dryRun, ...(signal ? { signal } : {}) }) as Promise<any>;
     };
     const { path } = await as({ kind: "open", id: "feature", ...details });
     await commit(path, "feature.txt");

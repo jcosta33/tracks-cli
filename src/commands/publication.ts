@@ -65,8 +65,8 @@ const blank = (text: string) => text.replace(/[^\n]/g, "");
 const withoutComments = (body: string) =>
   body.replace(/<!--[\s\S]*?(?:-->|$)/g, blank);
 // What readers see as text: no comments and no code blocks, with every line still in its place.
-const visible = (body: string) =>
-  withoutComments(body).replace(
+export const visible = (body: string) =>
+  withoutComments(body.replace(/\r\n/g, "\n")).replace(
     /^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))|$)/gm,
     blank,
   );

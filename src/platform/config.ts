@@ -528,6 +528,8 @@ export function parseConfig(text: string, root: string): Config {
     bad("closeIssue needs a [tracker]");
   if (delivery.requireReport && !delivery.receipt)
     bad("requireReport needs receipt, which is where the report goes");
+  if (delivery.checksFrom && !(Array.isArray(data.requiredChecks) && data.requiredChecks.length))
+    bad("checksFrom applies to requiredChecks, which is empty");
   if (delivery.pullRequestMessage && strategy === "rebase")
     bad("A rebase keeps the commit messages, so pullRequestMessage does not apply");
   const review = parseReview(data.review ?? {});
