@@ -106,6 +106,7 @@ async function scenario(
     async fetch(req) {
       const path = new URL(req.url).pathname.replace("/repos/acme/repo", "");
       const call = `${req.method} ${path}`;
+      console.error("TRACE", Date.now() % 1e7, "server got", call);
       const input: any = req.method === "GET" ? undefined : await req.json();
       if (call === "POST /graphql") return Response.json({ data: graphql(input) });
       if (call === "GET /user") return Response.json({ login: host.user });
@@ -346,7 +347,7 @@ test("findings are repaired by the author and confirmed by the reviewer", () =>
     const { rounds, sensitiveChanges: seen } = await as({ kind: "readiness", id });
     expect(rounds.changesRequested).toBe(2);
     expect(seen).toEqual(["test/a é.txt"]);
-  }), 180000);
+  }), 60000);
 
 test("findings and repairs follow moved files, merges and lost commits", () =>
   scenario('reviewers=["judge[bot]"]\n', async ({ host, path, as, commit, publish }) => {

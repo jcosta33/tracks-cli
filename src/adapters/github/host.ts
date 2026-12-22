@@ -275,6 +275,7 @@ export class GitHub implements Host {
     };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     let response: Response;
+    console.error("TRACE", Date.now() % 1e7, "fetch start", method, path);
     try {
       response = await this.fetcher(new URL(path, this.api), {
         method,
@@ -295,6 +296,7 @@ export class GitHub implements Host {
         `GitHub request failed (HTTP ${response.status})`,
         { status: response.status },
       );
+    console.error("TRACE", Date.now() % 1e7, "fetch end", response.status);
     if (response.status === 204) return null;
     try {
       return await response.json();

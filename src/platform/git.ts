@@ -42,6 +42,7 @@ async function command(
       for (const key of Object.keys(env))
         if (isHostingToken(key)) delete env[key as keyof typeof env];
     Object.assign(env, extra);
+    console.error("TRACE", Date.now() % 1e7, "git start", args.slice(0, 3).join(" "));
     const child = spawn("git", [...args], {
       cwd,
       env,
@@ -61,6 +62,7 @@ async function command(
             }),
       ),
     );
+    child.on("exit", (code) => console.error("TRACE", Date.now() % 1e7, "git exit", child.pid, code));
     child.on("close", (code) =>
       resolve({
         code: code ?? 1,
