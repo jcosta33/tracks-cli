@@ -279,6 +279,7 @@ async function hostedFlow(optIn: boolean, initialProtection: Protection) {
     const initial = await readiness();
     expect(initial.ready).toBe(false);
     expect(initial.blockers).toContain("Pull request is still a draft");
+    expect(initial.draft).toBe(true);
     expect(initial.blockers).toContain(
       "Required current approvals are missing",
     );

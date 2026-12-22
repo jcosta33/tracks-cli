@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { discoverGit } from "./platform/git";
 import { loadConfig, type Policy } from "./platform/config";
 import {
@@ -53,7 +54,9 @@ import { assertSettled, laneFor, type Context } from "./commands/context";
 export type Command =
   | IssueCommand
   | { kind: "init"; base?: string; skipSkill?: boolean }
-  | { kind: "doctor" | "status" }
+  | { kind: "doctor" }
+  // A screen that reads again and again leaves out Git's view of tracks that cannot change.
+  | { kind: "status"; skipCleaned?: boolean }
   | { kind: "stats"; days?: number }
   | { kind: "recover"; id?: string }
   | ({ kind: "open"; id: string } & TrackOptions)
@@ -156,7 +159,13 @@ async function tidy(store: Store, options: Options) {
   };
 }
 type Internal = Command | { kind: "record"; id: string };
-async function runCommand(command: Internal, options: Options): Promise<unknown> {
+type Remembered = Map<Role, { at: number; policy: Policy }>;
+const policyLastsMs = 60_000;
+async function runCommand(
+  command: Internal,
+  options: Options,
+  remembered?: Remembered,
+): Promise<unknown> {
   checkCancelled(options.signal);
   const git = await discoverGit(options.cwd, options.signal);
   if (command.kind === "init")
@@ -169,6 +178,8 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
   git.withoutTokens = !!userRepository(git.root)?.identities;
   const policy = async (role: Role = "author"): Promise<Policy> => {
     const user = userRepository(git.root);
+    const known = user?.policyBranch ? remembered?.get(role) : undefined;
+    if (known && Date.now() - known.at < policyLastsMs) return known.policy;
     const loaded = await loadConfig(
       git,
       user?.policyBranch ? () => hostedPolicy(user, options, role) : undefined,
@@ -182,6 +193,7 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
           "INVALID_USER_CONFIG",
           `Policy names ${name}, but this checkout is configured for ${user!.repository}`,
         );
+    remembered?.set(role, { at: Date.now(), policy: loaded });
     return loaded;
   };
   if (command.kind === "doctor")
@@ -263,7 +275,7 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
         assertSettled(state.lanes[id]!);
     switch (command.kind) {
       case "status":
-        return status(ctx);
+        return status(ctx, command);
       case "open":
         return open(ctx, command.id, command);
       case "claim":
@@ -383,6 +395,31 @@ function onlyPending(state: State): string | undefined {
     );
   return ids[0];
 }
+
+// Reads the same repository again and again, and can change nothing. Policy that comes from the
+// host is asked for once a minute, so that an open screen does not use up the account's requests.
+export function watch(options: Options) {
+  const remembered: Remembered = new Map();
+  const read = <C extends Command>(command: C, actor = options.actor) =>
+    runCommand(command, { ...options, actor, dryRun: true }, remembered) as Promise<
+      RunResults[C["kind"]]
+    >;
+  return {
+    status: () => read({ kind: "status", skipCleaned: true }),
+    // Readiness as the owner would see it. Whoever watches usually owns none of the tracks.
+    readiness: (id: string, owner: string) => read({ kind: "readiness", id }, owner),
+    async activity(days?: number) {
+      const git = await discoverGit(options.cwd, options.signal);
+      const recorded = history(git.commonDir);
+      return {
+        repository: basename(git.root),
+        steps: recorded.steps,
+        stats: stats(recorded, days),
+      };
+    },
+  };
+}
+export { progressOf, stageOf, stages, type Progress, type Stage } from "./commands/stage";
 
 export function run<C extends Command>(
   command: C,

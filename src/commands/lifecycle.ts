@@ -101,7 +101,7 @@ async function refreshBase(ctx: Context, lane: Lane): Promise<string | undefined
     return `The base could not be fetched, so this track starts from the last known one: ${error.message}`;
   }
 }
-export async function status(ctx: Context) {
+export async function status(ctx: Context, options: { skipCleaned?: boolean } = {}) {
   const lanes = [];
   for (const lane of Object.values(ctx.state.lanes)) {
     let head: string | undefined,
@@ -113,7 +113,8 @@ export async function status(ctx: Context) {
         head = await assertCheckout(ctx, lane);
         clean = await ctx.git.clean(lane.path);
       }
-      target = await currentTarget(ctx, lane);
+      if (lane.phase !== "cleaned" || !options.skipCleaned)
+        target = await currentTarget(ctx, lane);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }

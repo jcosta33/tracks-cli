@@ -761,6 +761,7 @@ export async function checks(ctx: Context, id: string) {
 }
 type Assessment = {
   blockers: string[];
+  draft?: true;
   evidence?: Evidence;
   reviews?: Awaited<ReturnType<typeof reviewResults>>;
   unresolvedThreads?: number;
@@ -822,7 +823,10 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   let message: PullText | undefined;
   if (ctx.host) {
     p = await inspect(() => currentPull(ctx, lane, ev.head, ev.base));
-    if (p?.draft) block("Pull request is still a draft");
+    if (p?.draft) {
+      block("Pull request is still a draft");
+      if (report) report.draft = true;
+    }
     const { pullRequestMessage, closeIssue } = ctx.config.delivery;
     if (p && (ctx.config.pullRequest || pullRequestMessage || closeIssue)) {
       const { number } = p;

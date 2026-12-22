@@ -9,6 +9,7 @@ const runtime = /^src\/runtime$/,
   platform = within("platform"),
   commands = within("commands"),
   adapters = /^src\/adapters(\/.*)?$/,
+  tui = within("tui"),
   skill = /^src\/skill$/;
 
 // Each entry names a module and the modules it may import.
@@ -20,7 +21,8 @@ const layers: [RegExp, RegExp[]][] = [
   [/^src\/commands\/bootstrap$/, [runtime, ports, platform, commands, skill]],
   [commands, [runtime, ports, platform, commands]],
   [/^src\/core$/, [/^src\//]],
-  [/^src\/cli$/, [/^src\/core$/, runtime, /^package\.json$/]],
+  [tui, [/^src\/core$/, runtime, tui]],
+  [/^src\/cli$/, [/^src\/core$/, runtime, /^src\/tui$/, /^package\.json$/]],
   [skill, []],
 ];
 
@@ -30,6 +32,7 @@ const externals: [RegExp, RegExp[]][] = [
   [runtime, []],
   [ports, []],
   [skill, []],
+  [tui, []],
   [platform, [node, /^node:(child_process|os|stream\/promises)$/, /^bun:sqlite$/]],
   [/^src\//, [node]],
 ];

@@ -14,7 +14,8 @@ Tracks serves any repository. Workflow rules live in commands, services sit behi
 | `src/adapters` | One folder per service | runtime, ports, platform, adapters |
 | `src/commands` | Every workflow rule | runtime, ports, platform, commands |
 | `src/core.ts` | Wires adapters into commands | everything |
-| `src/cli.ts` | Arguments and output | core, runtime |
+| `src/tui` | The live screen: keys, layout, refreshing | core, runtime, tui |
+| `src/cli.ts` | Arguments and output | core, runtime, tui |
 
 `src/commands/bootstrap.ts` may also import `src/skill.ts`, the skill text that `tracks init` installs.
 

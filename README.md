@@ -5,6 +5,8 @@ in a dedicated Git worktree on its own branch. Tracks records who owns the
 change, which revision an independent reviewer approved and whether the
 project's rules allow that revision to merge.
 
+Run `tracks tui` to [watch every track live](docs/tui.md) in a terminal.
+
 ![author-bot opens an isolated track. reviewer-bot checks the patch and records a verdict. author-bot checks readiness and merges through Tracks. A new commit needs a fresh review.](docs/overview.svg)
 
 ## Follow a track
@@ -96,7 +98,7 @@ SIGNATURE=$("$TRACKS" review example --json | python3 -c 'import json,sys; print
 
 | To… | Use |
 | --- | --- |
-| Set up and look around | `init`, `doctor`, `status`, `stats` |
+| Set up and look around | `init`, `doctor`, `status`, `stats`, `tui` |
 | Start and update a track | `open`, `claim`, `sync` |
 | Check and publish it | `verify`, `publish`, `ready` |
 | Review it | `review`, `findings`, `repair`, `confirm` |
@@ -106,7 +108,8 @@ SIGNATURE=$("$TRACKS" review example --json | python3 -c 'import json,sys; print
 | Work on issues | `issue` followed by `show`, `claim`, `release`, `handback`, `file`, `edit` or `close` |
 
 `tracks --help` lists every option. Commands never prompt.
-All accept `--repo PATH`, `--actor ACTOR`, `--json`, `--dry-run` and `--non-interactive`.
+All accept `--repo PATH`, `--actor ACTOR`, `--json`, `--dry-run` and `--non-interactive`, except that
+`tui` is for people and refuses `--json` and `--non-interactive`.
 
 - Success returns `{ "ok": true, "result": ... }`.
 - Errors return `{ "ok": false, "error": { "code", "message", "details" } }` and a nonzero exit.
@@ -117,6 +120,7 @@ All accept `--repo PATH`, `--actor ACTOR`, `--json`, `--dry-run` and `--non-inte
 
 | Guide | Read it to… |
 | --- | --- |
+| [The live screen](docs/tui.md) | Watch every track in a terminal with `tracks tui`. |
 | [Policy](docs/policy.md) | Set the rules in `lanes.toml`: names, pull request text, checks and what a merge needs. |
 | [Review and merge readiness](docs/review.md) | See what counts as an approval, and how findings are repaired and confirmed. |
 | [GitHub](docs/github.md) | Connect a repository, set token permissions and use separate accounts. |
