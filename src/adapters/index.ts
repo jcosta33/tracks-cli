@@ -1,5 +1,6 @@
 import type { Config } from "../platform/config";
 import { roles, type Role, type UserRepository } from "../platform/user";
+import type { Board } from "../ports/board";
 import type { Host } from "../ports/host";
 import type { Tracker } from "../ports/tracker";
 import { LanesError, type Options } from "../runtime";
@@ -10,6 +11,7 @@ import {
   githubScope,
   issueLine,
 } from "./github/host";
+import { GitHubProjects } from "./github/board";
 import { GitHubIssues } from "./github/issues";
 
 // The account to act as. Without identities in the user configuration, the environment's token
@@ -82,6 +84,23 @@ export function hostFor(
     merge: async (n, head, strategy, expected, message) =>
       github().merge(n, head, strategy, expected, message),
   };
+}
+
+// Projects of a person are out of reach for an App, so this acts as the operator.
+export function boardFor(
+  config: Config,
+  options: Options,
+  user?: UserRepository,
+): Board {
+  if (config.provider !== "github")
+    throw new LanesError("USAGE", "--project needs a provider with project boards");
+  return new GitHubProjects(
+    new GitHub(config.repository!, {
+      signal: options.signal,
+      ...accountFor(user, "operator"),
+    }),
+    config.repository!,
+  );
 }
 
 export function trackerFor(

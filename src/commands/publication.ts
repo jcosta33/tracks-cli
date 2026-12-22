@@ -1,3 +1,4 @@
+import type { Project } from "../ports/board";
 import type { PullRequestRules } from "../platform/config";
 import type { Lane } from "../platform/state";
 import type { Label, PullText } from "../ports/host";
@@ -13,6 +14,7 @@ export type PublishOptions = {
   model?: string;
   labels?: string[];
   milestone?: string;
+  projects?: string[];
 };
 export type PublishPlan = {
   // Undefined leaves what is there.
@@ -22,6 +24,7 @@ export type PublishPlan = {
   add: string[];
   remove: string[];
   milestone?: string;
+  projects: Project[];
   notes: string[];
 };
 const refuse = (message: string): never => {
@@ -248,7 +251,7 @@ export async function planPublication(
   revision: { base: string; head: string },
   given: PublishOptions,
 ): Promise<PublishPlan> {
-  const plan: PublishPlan = { add: [], remove: [], notes: [] };
+  const plan: PublishPlan = { add: [], remove: [], projects: [], notes: [] };
   const rules = ctx.config.pullRequest;
   const sectioned = [given.summary, given.test, given.link].some((x) => x !== undefined);
   if (sectioned && !rules?.sections.length)
@@ -258,9 +261,12 @@ export async function planPublication(
   for (const from of ["summary", "test"] as const)
     if (given[from] !== undefined && !rules!.sections.some((s) => s.from === from))
       usage(`Policy has no section for --${from}`);
-  const filed = !!given.labels?.length || given.milestone !== undefined;
+  const filed =
+    !!given.labels?.length ||
+    !!given.projects?.length ||
+    given.milestone !== undefined;
   if (!ctx.host) {
-    if (filed) usage("Labels and milestones need a hosted provider");
+    if (filed) usage("Labels, milestones and projects need a hosted provider");
     return plan;
   }
   if (!rules && !filed)
@@ -271,7 +277,45 @@ export async function planPublication(
   if (rules) Object.assign(plan, await planText(ctx, lane, revision, given, current));
   else Object.assign(plan, { title: given.title, body: given.body });
   await planLabels(ctx, lane, given, current, plan);
+  plan.projects = await planProjects(ctx, given.projects ?? [], number);
   return plan;
+}
+// Finds each named project before anything is written, and leaves out those it is on already.
+async function planProjects(
+  ctx: Context,
+  names: readonly string[],
+  number?: number,
+): Promise<Project[]> {
+  if (!names.length) return [];
+  const board = ctx.board();
+  const available = await board.projects();
+  const chosen = names.map((name) => {
+    const found = available.filter((p) => same(p.title, name));
+    if (found.length === 1) return found[0]!;
+    throw new LanesError(
+      "USAGE",
+      found.length
+        ? `Several projects are named ${name}`
+        : `The operator's account sees no open project ${name}`,
+    );
+  });
+  const on = new Set(
+    number === undefined ? [] : (await board.projectsOf(number)).map((p) => p.id),
+  );
+  return [...new Map(chosen.map((p) => [p.id, p])).values()].filter((p) => !on.has(p.id));
+}
+export async function applyProjects(ctx: Context, n: number, plan: PublishPlan) {
+  for (const project of plan.projects)
+    try {
+      await ctx.board().add(n, project);
+    } catch (error) {
+      if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
+      throw new LanesError(
+        "PROJECTS_INCOMPLETE",
+        `Published, but not on the project ${project.title}: ${error.message}. Publish again with the same --project options to finish`,
+        { cause: error.code },
+      );
+    }
 }
 export async function applyLabels(ctx: Context, n: number, plan: PublishPlan) {
   if (!plan.add.length && !plan.remove.length && plan.milestone === undefined) return;

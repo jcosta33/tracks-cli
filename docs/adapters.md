@@ -26,11 +26,13 @@ service's own name. A claim is a comment, so the claim protocol in
 
 GitHub [mirrors native issue statuses](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses)
 to the Status field of linked projects with the same owner. Tracks writes the issue status and
-leaves the board to GitHub.
+leaves the board to GitHub. `publish --project` only puts a pull request on a project, through
+[`src/ports/board.ts`](../src/ports/board.ts).
 
 ## What blocks Sourdaw from switching
 
-The core no longer does. What is left is in the command map: links from an issue to a project board. Nothing has run against Sourdaw itself yet.
+Nothing in the command map. But nothing has run against Sourdaw itself yet, so the first step is a trial on
+one small issue there.
 
 ## Command map
 
@@ -42,7 +44,7 @@ The core no longer does. What is left is in the command map: links from an issue
 | `issue:reconcile` | `issue edit`, `issue close` | Ported. |
 | `lane:open`, `lane:identity` | `open`, `claim` | Ported. `claim ID --path PATH` adopts a lane that is already open. |
 | `lane:sync-parent` | `sync` | Ported. |
-| `lane:publish` | `publish`, `ready` | Partial: needs `--project` links. Text rules, labels and milestone are policy, and `lane:publish --test` rules for product changes become a check. |
+| `lane:publish` | `publish`, `ready` | Ported. Text rules, labels and milestone are policy, and `lane:publish --test` rules for product changes become a check. |
 | `review:prepare`, `review:publish` | `review` | Ported as `review --bundle` and `review --findings`. The structured dossier is not: Sourdaw found that it could check its shape but not its truth. `verify` records what Tracks ran itself. |
 | `review:repair`, `review:confirm` | `repair`, `confirm` | Ported. `findings` lists the threads. |
 | `deliver` | `readiness`, `merge` | Ported as `merge --report` and the `[delivery]` policy. |

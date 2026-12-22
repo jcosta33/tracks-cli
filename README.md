@@ -271,6 +271,10 @@ model = true                       # label with the track's --model
 - `--label NAME` (repeatable) and `--milestone TITLE` work without any of these rules. Labels and
   milestones must exist. Only the model's label is created, described as `Authored by MODEL`, and
   only a label with such a description is ever removed.
+- `--project TITLE` (repeatable) puts the pull request on a GitHub project of the repository's owner.
+  It never takes one off and leaves the project's fields alone. The operator does this when
+  identities are configured, because an App cannot reach projects that a person owns. That account's
+  token needs the `project` permission.
 - `fromIssue` and `milestoneFromIssue` read the track's issue through `[tracker]`, as the operator
   when identities are configured.
 

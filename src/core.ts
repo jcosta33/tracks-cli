@@ -10,6 +10,7 @@ import { history, remember, type Step } from "./platform/history";
 import { Store, type State } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
 import {
+  boardFor,
   hostFor,
   hostedPolicy,
   trackerFor,
@@ -233,6 +234,7 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
         command.kind === "confirm" && !options.dryRun,
       ),
       tracker: () => trackerFor(config, options, userRepository(git.root)),
+      board: () => boardFor(config, options, userRepository(git.root)),
       policyDigest,
       policyBranch,
       policy: () => policy(role),

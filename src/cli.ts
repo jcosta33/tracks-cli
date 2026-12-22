@@ -17,7 +17,7 @@ Commands: init, doctor, issue, status, stats, open, claim, sync, verify, publish
   claim ID [--path PATH] [the options of open]
   verify ID [--check NAME]
   publish ID [--title TITLE] [--body BODY | --summary TEXT --test TEXT --link closes|relates]
-             [--model MODEL] [--label NAME]... [--milestone TITLE]
+             [--model MODEL] [--label NAME]... [--milestone TITLE] [--project TITLE]...
   review ID [--bundle]
   review ID --verdict approve|request-changes --signature SHA [--body BODY] [--summary JSON]
             [--findings JSON|@FILE]
@@ -55,6 +55,7 @@ function parse(args: string[]): {
 } {
   const flags = new Map<string, string | boolean>();
   const labels: string[] = [];
+  const projects: string[] = [];
   const positional: string[] = [];
   const values = new Set([
     "repo",
@@ -83,6 +84,7 @@ function parse(args: string[]): {
     "report",
     "by",
     "days",
+    "project",
     "to",
     "edits",
   ]);
@@ -102,7 +104,7 @@ function parse(args: string[]): {
       const name = arg.slice(2);
       if (!values.has(name) && !booleans.has(name))
         throw new LanesError("USAGE", `Unknown option: ${arg}`);
-      if (flags.has(name) && name !== "label")
+      if (flags.has(name) && !["label", "project"].includes(name))
         throw new LanesError("USAGE", `Duplicate option: ${arg}`);
       if (values.has(name)) {
         const v = args[++i];
@@ -110,6 +112,7 @@ function parse(args: string[]): {
           throw new LanesError("USAGE", `Missing value for ${arg}`);
         flags.set(name, v);
         if (name === "label") labels.push(v);
+        if (name === "project") projects.push(v);
       } else flags.set(name, true);
     } else if (arg.startsWith("-"))
       throw new LanesError("USAGE", `Unknown option: ${arg}`);
@@ -146,6 +149,7 @@ function parse(args: string[]): {
       "model",
       "label",
       "milestone",
+      "project",
     ],
     verify: ["check"],
     review: ["verdict", "signature", "body", "summary", "findings", "bundle"],
@@ -290,6 +294,7 @@ function parse(args: string[]): {
           model: str("model"),
           labels,
           milestone: str("milestone"),
+          projects,
         };
       }
       break;
