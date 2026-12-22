@@ -4,7 +4,7 @@ import { Git } from "../platform/git";
 import {
   actorFor,
   configTemplate,
-  loadConfig,
+  type Policy,
   parseConfig,
   type Config,
 } from "../platform/config";
@@ -107,13 +107,14 @@ export async function initialize(
 export type DoctorAdapters = {
   host(config: Config): Host | undefined;
   trackerAuthenticated(config: Config): boolean;
+  policy(): Promise<Policy>;
 };
 export async function doctor(git: Git, adapters: DoctorAdapters) {
   const issues: string[] = [];
   const version = await git.exec(["--version"]);
   let config;
   try {
-    config = await loadConfig(git);
+    config = await adapters.policy();
   } catch (e) {
     if (e instanceof LanesError && e.code === "CANCELLED") throw e;
     issues.push(e instanceof Error ? e.message : "Policy unavailable");

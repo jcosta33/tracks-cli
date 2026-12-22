@@ -1,18 +1,40 @@
 import type { Config } from "../platform/config";
+import { roles, type Role, type UserRepository } from "../platform/user";
 import type { Host } from "../ports/host";
 import type { Tracker } from "../ports/tracker";
 import { LanesError, type Options } from "../runtime";
 import { GitHub, assertGitHubRemote, githubScope } from "./github/host";
 import { GitHubIssues } from "./github/issues";
 
-export function hostFor(config: Config, options: Options): Host | undefined {
+// The account to act as. Without identities in the user configuration, the environment's token
+// is used for everything.
+function accountFor(user: UserRepository | undefined, role: Role) {
+  if (!user?.identities) return {};
+  const identity = user.identities[role];
+  if (!identity)
+    throw new LanesError(
+      "github_auth",
+      `Configure the ${role} identity for ${user.repository}`,
+    );
+  return { as: { identity, role, simulated: user.simulated } };
+}
+export function hostFor(
+  config: Config,
+  options: Options,
+  user?: UserRepository,
+  role: Role = "author",
+): Host | undefined {
   if (config.provider !== "github") return undefined;
   const repository = config.repository!;
   // The client is built on first use, so commands that never call the service do not
   // fail on its environment.
   let client: GitHub | undefined;
   const github = () =>
-    (client ??= new GitHub(repository, { signal: options.signal }));
+    (client ??= new GitHub(repository, {
+      signal: options.signal,
+      rulesetsOnly: config.protectedBy === "rulesets",
+      ...accountFor(user, role),
+    }));
   return {
     name: "github",
     get authenticated() {
@@ -21,6 +43,7 @@ export function hostFor(config: Config, options: Options): Host | undefined {
     get scope() {
       return githubScope(repository);
     },
+    gitAccess: async () => github().gitAccess(),
     assertRemote: (git, fetchUrl, pushUrl) =>
       assertGitHubRemote(repository, git, fetchUrl, pushUrl),
     pull: async (n) => github().pull(n),
@@ -40,15 +63,40 @@ export function hostFor(config: Config, options: Options): Host | undefined {
   };
 }
 
-export function trackerFor(config: Config, options: Options): Tracker {
+export function trackerFor(
+  config: Config,
+  options: Options,
+  user?: UserRepository,
+): Tracker {
   if (!config.tracker)
     throw new LanesError("NO_TRACKER", "Configure [tracker] in lanes.toml");
   return new GitHubIssues(
-    new GitHub(config.tracker.repository, { signal: options.signal }),
+    new GitHub(config.tracker.repository, {
+      signal: options.signal,
+      ...accountFor(user, "operator"),
+    }),
     config.tracker,
   );
 }
 
-export function trackerAuthenticated(config: Config): boolean {
-  return new GitHub(config.tracker!.repository).authenticated;
+export function trackerAuthenticated(
+  config: Config,
+  user?: UserRepository,
+): boolean {
+  return new GitHub(config.tracker!.repository, accountFor(user, "operator"))
+    .authenticated;
+}
+
+// Committed policy as the host has it, which work in the local repository cannot move.
+export async function hostedPolicy(user: UserRepository, options: Options) {
+  const role = roles.find((r) => user.identities?.[r]) ?? "author";
+  const branch = user.policyBranch!;
+  const github = new GitHub(user.repository, {
+    signal: options.signal,
+    ...accountFor(user, role),
+  });
+  return {
+    content: await github.file("lanes.toml", branch),
+    ref: `${user.repository}@${branch}`,
+  };
 }

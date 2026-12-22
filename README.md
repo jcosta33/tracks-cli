@@ -259,9 +259,63 @@ neither conflict nor show up again in the child's review.
   commit merged into the commit it landed on, which needs Git 2.38. Required checks may then have
   run against an older base, so choose this only when the project accepts that. Classic protection
   no longer needs strict up-to-date checks.
+- **Read protection without administration access.** `protectedBy = "rulesets"` skips classic
+  protection, so an account that may not read it can still merge. Only rulesets then count.
 - **Simulate hosting in tests.** Set `LANES_GITHUB_API_URL` to an explicit loopback
   HTTP service and use `LANES_GITHUB_TEST_TOKEN`. Tracks keeps real GitHub tokens
   away from loopback.
+
+### Accounts and trusted policy
+
+By default every GitHub request uses the token in the environment, and policy comes from a local
+branch. To act as separate accounts, or to keep policy out of reach of the work in the repository,
+describe the repository in `~/.config/tracks/config.toml` (or the file `LANES_USER_CONFIG` names):
+
+```toml
+version = 1
+
+[[repositories]]
+path = "/home/jo/project"        # the primary checkout
+repository = "owner/repo"
+policyBranch = "main"            # read lanes.toml from this branch on GitHub
+
+[repositories.identities.author]      # publishes, marks ready and merges
+login = "my-writer[bot]"
+appId = "123"
+installationId = "456"
+privateKeyFile = "/home/jo/keys/writer.pem"
+
+[repositories.identities.reviewer]    # submits reviews
+login = "my-reviewer[bot]"
+appId = "124"
+installationId = "457"
+privateKeyFile = "/home/jo/keys/reviewer.pem"
+
+[repositories.identities.operator]    # claims and releases issues
+login = "jo"
+command = ["gh", "auth", "token", "--user", "jo"]
+```
+
+- An identity is a GitHub App or a command that prints a token. Tracks checks that it signs in as
+  `login`. App tokens are limited to this repository and to what the role needs.
+- Once any identity is listed, a role without one is refused. Tracks never falls back to the
+  environment or to another role.
+- Git pushes and fetches use the same account over HTTPS. Git hooks do not run for them, because a
+  hook in the repository could read the token.
+- With `policyBranch` every command except `init` needs the network, and `lanes.policyRef` is not
+  used.
+- The file must not be writable by other accounts, and private keys must not be readable by them.
+  Agents that run under your own account can still read both. The separation prevents mistakes, not
+  a hostile program.
+
+Policy can also fix who commits are made as. Tracks sets this in each track's checkout, turns
+signing off there, and refuses to publish a commit made as anyone else:
+
+```toml
+[commit]
+name = "my-writer[bot]"
+email = "1234+my-writer[bot]@users.noreply.github.com"
+```
 
 ### Issues
 

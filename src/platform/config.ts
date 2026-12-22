@@ -23,6 +23,10 @@ export type Config = {
   requireCurrentBase: boolean;
   strategy: "ff-only" | "merge" | "squash" | "rebase";
   cleanup: boolean;
+  // Which protection of the base counts. Reading classic protection needs administration access.
+  protectedBy: "any" | "rulesets";
+  // Who the commits of every track are made as.
+  commit?: { name: string; email: string };
   tracker?: TrackerConfig;
 };
 const keys = new Set([
@@ -46,9 +50,11 @@ const keys = new Set([
   "requireCurrentBase",
   "strategy",
   "cleanup",
+  "protectedBy",
+  "commit",
   "tracker",
 ]);
-const repositoryName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const repositoryName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 function bad(message: string): never {
   throw new LanesError("INVALID_CONFIG", message);
@@ -66,7 +72,7 @@ function branch(s: string): boolean {
     !s.split("/").some((p) => !p || p.startsWith(".") || p.endsWith(".lock"))
   );
 }
-function table(
+export function table(
   value: unknown,
   name: string,
   allowed: readonly string[],
@@ -76,6 +82,16 @@ function table(
   for (const key of Object.keys(value))
     if (!allowed.includes(key)) bad(`Unknown configuration key: ${name}.${key}`);
   return value as Record<string, unknown>;
+}
+function parseCommit(raw: unknown): { name: string; email: string } {
+  const data = table(raw, "commit", ["name", "email"]);
+  for (const key of ["name", "email"] as const)
+    if (
+      typeof data[key] !== "string" ||
+      !/^[^\s<>\x00-\x1f\x7f][^<>\x00-\x1f\x7f]*$/.test(data[key])
+    )
+      bad(`Invalid commit ${key}`);
+  return data as { name: string; email: string };
 }
 export type Naming = {
   // Templates over {id}, {type} and {issue}.
@@ -274,11 +290,14 @@ export function parseConfig(text: string, root: string): Config {
   // Without a fixed base, a rebased result cannot be matched to the reviewed commits.
   if (!requireCurrentBase && !["merge", "squash"].includes(strategy))
     bad("requireCurrentBase can be off only with the merge or squash strategy");
+  const protectedBy = string("protectedBy", "any");
+  if (protectedBy !== "any" && protectedBy !== "rulesets")
+    return bad("Invalid protectedBy");
   const reviewers = list("reviewers");
   if (
     reviewers.some((x) =>
       provider === "github"
-        ? !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(x)
+        ? !githubLogin.test(x.replace(/\[bot\]$/, ""))
         : x !== x.toLowerCase(),
     )
   )
@@ -305,6 +324,8 @@ export function parseConfig(text: string, root: string): Config {
     requireCurrentBase,
     strategy: strategy as Config["strategy"],
     cleanup: bool("cleanup", true),
+    protectedBy,
+    ...(data.commit === undefined ? {} : { commit: parseCommit(data.commit) }),
     ...(data.tracker === undefined
       ? {}
       : { tracker: parseTracker(data.tracker, repository) }),
@@ -313,9 +334,22 @@ export function parseConfig(text: string, root: string): Config {
 export function configTemplate(base: string): string {
   return `version = 1\nbase = ${JSON.stringify(base)}\nprovider = "local"\n`;
 }
+export type Policy = { config: Config; policyDigest: string; policyRef: string };
+// Reads lanes.toml from the given source, or else from the local branch lanes.policyRef names.
 export async function loadConfig(
   git: Git,
-): Promise<{ config: Config; policyDigest: string; policyRef: string }> {
+  source?: () => Promise<{ content: Buffer; ref: string }>,
+): Promise<Policy> {
+  const { content, ref } = source ? await source() : await localPolicy(git);
+  return {
+    config: parseConfig(content.toString("utf8"), git.root),
+    policyDigest: createHash("sha256").update(content).digest("hex"),
+    policyRef: ref,
+  };
+}
+async function localPolicy(
+  git: Git,
+): Promise<{ content: Buffer; ref: string }> {
   const result = await git.run([
     "config",
     "--local",
@@ -339,11 +373,7 @@ export async function loadConfig(
   const r = await git.run(["show", `${sha}:lanes.toml`]);
   if (r.code)
     throw new LanesError("INVALID_POLICY", "Cannot read committed lanes.toml");
-  return {
-    config: parseConfig(r.out.toString("utf8"), git.root),
-    policyDigest: createHash("sha256").update(r.out).digest("hex"),
-    policyRef: ref,
-  };
+  return { content: r.out, ref };
 }
 export async function actorFor(git: Git, override?: string): Promise<string> {
   const result =

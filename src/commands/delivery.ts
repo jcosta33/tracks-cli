@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { actorFor, loadConfig } from "../platform/config";
+import { actorFor } from "../platform/config";
 import type { HostedReview, MergeStrategy, Pull } from "../ports/host";
 import { LanesError } from "../runtime";
 import {
@@ -18,6 +18,7 @@ import {
   begin,
   complete,
   assertRemote,
+  remoteGit,
 } from "./context";
 
 const fail = (message: string): never => {
@@ -45,8 +46,10 @@ async function remoteTip(
   branch = lane.branch,
 ): Promise<string | null> {
   const ref = `refs/heads/${branch.replace(/^refs\/heads\//, "")}`;
-  const observed = await ctx.git.exec(
-    ["ls-remote", "--heads", "--", url, ref],
+  const observed = await remoteGit(
+    ctx,
+    url,
+    (from) => ["ls-remote", "--heads", "--", from, ref],
     lane.path,
   );
   if (!observed) return null;
@@ -57,12 +60,12 @@ async function remoteTip(
 }
 async function ensureCommit(ctx: Context, url: string, sha: string) {
   if ((await ctx.git.run(["cat-file", "-e", `${sha}^{commit}`])).code !== 0)
-    await ctx.git.exec([
+    await remoteGit(ctx, url, (from) => [
       "fetch",
       "--no-tags",
       "--no-write-fetch-head",
       "--",
-      url,
+      from,
       sha,
     ]);
 }
@@ -386,6 +389,19 @@ async function reviewResults(
   }
   return { approvals, blocked };
 }
+async function assertCommitIdentity(ctx: Context, base: string, head: string) {
+  const { commit } = ctx.config;
+  if (!commit) return;
+  const emails = await ctx.git.exec([
+    "log",
+    "--no-mailmap",
+    "--format=%ae%n%ce",
+    `${base}..${head}`,
+  ]);
+  const other = emails.split("\n").find((x) => x && !eq(x, commit.email));
+  if (other)
+    fail(`Every commit must be made as ${commit.email}, but one is by ${other}`);
+}
 export async function publish(
   ctx: Context,
   id: string,
@@ -397,6 +413,7 @@ export async function publish(
   await assertOwner(ctx, lane);
   await assertCheckout(ctx, lane, true);
   const { head, target } = await assertCurrent(ctx, lane);
+  await assertCommitIdentity(ctx, target.sha, head);
   const remote = await assertRemote(ctx, true);
   if (ctx.host && ctx.config.requireCurrentBase) {
     if (
@@ -419,8 +436,10 @@ export async function publish(
     pushDigest: pushDigest(ctx, remote, pushUrl),
     priorTip,
   });
-  await ctx.git.exec(
-    ["push", "--", pushUrl, `${head}:refs/heads/${lane.branch}`],
+  await remoteGit(
+    ctx,
+    pushUrl,
+    (to) => ["push", "--", to, `${head}:refs/heads/${lane.branch}`],
     lane.path,
   );
   if ((await remoteTip(ctx, pushUrl, lane)) !== head)
@@ -740,7 +759,7 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
     : `refs/heads/${lane.target.ref}`;
   const preflight = async (): Promise<void> => {
     const fresh = await evidence(ctx, lane);
-    const policy = await loadConfig(ctx.git);
+    const policy = await ctx.policy();
     if (
       fresh.evidence.signature !== ev.signature ||
       policy.policyDigest !== ctx.policyDigest

@@ -12,6 +12,7 @@ import {
   complete,
   currentTarget,
   laneFor,
+  remoteGit,
 } from "./context";
 import { LanesError } from "../runtime";
 import { trackDetails, trackNames } from "./naming";
@@ -68,10 +69,10 @@ async function fetchBase(ctx: Context, lane: Lane): Promise<void> {
   if (ctx.options.dryRun) return;
   // Git refuses two fetches that update the same ref at once.
   await ctx.exclusive("fetch", () =>
-    ctx.git.exec([
+    remoteGit(ctx, remote, (from) => [
       "fetch",
       "--no-tags",
-      remote,
+      from,
       `+refs/heads/${ctx.config.base}:refs/remotes/${remote}/${ctx.config.base}`,
     ]),
   );
@@ -119,6 +120,22 @@ export async function status(ctx: Context) {
     lanes,
     pending: lanes.flatMap((lane) => (lane.pending ? [lane.pending] : [])),
   };
+}
+// Makes commits in this checkout, and only there, use the identity policy names. A person's
+// signing key does not belong on them.
+async function stampCommits(ctx: Context, lane: Lane): Promise<void> {
+  const { commit } = ctx.config;
+  if (!commit) return;
+  // Git refuses two writes to the shared configuration at once.
+  await ctx.exclusive("config", () =>
+    ctx.git.exec(["config", "--local", "extensions.worktreeConfig", "true"]),
+  );
+  for (const [key, value] of [
+    ["user.name", commit.name],
+    ["user.email", commit.email],
+    ["commit.gpgSign", "false"],
+  ])
+    await ctx.git.exec(["config", "--worktree", key!, value!], lane.path);
 }
 export type TrackOptions = TrackDetails & { parent?: string };
 async function newTrack(
@@ -186,6 +203,7 @@ export async function open(ctx: Context, id: string, options: TrackOptions = {})
   await ctx.git.exec(["worktree", "add", "-b", branch, path, lane.target.sha]);
   if ((await assertCheckout(ctx, lane, true)) !== lane.target.sha)
     fail("Created checkout has unexpected head");
+  await stampCommits(ctx, lane);
   complete(ctx, lane);
   return plan;
 }
@@ -258,6 +276,7 @@ export async function claim(
   };
   if (ctx.options.dryRun) return { ...result, dryRun: true };
   ctx.state.lanes[id] = lane;
+  await stampCommits(ctx, lane);
   ctx.save(id, (newest) => assertReservable(ctx, newest, lane));
   return result;
 }
@@ -384,6 +403,7 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
         await ctx.git.exec(["worktree", "add", lane.path, lane.branch]);
         if ((await assertCheckout(ctx, lane, true)) !== pending.target?.sha)
           fail("Attached checkout differs from reservation");
+        await stampCommits(ctx, lane);
         complete(ctx, lane);
         return { ...result, disposition: "completed" };
       }
@@ -391,7 +411,10 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
         return { ...result, dryRun: true, disposition: "abandoned" };
       lane.phase = "cleaned";
     }
-    if (!ctx.options.dryRun) complete(ctx, lane);
+    if (!ctx.options.dryRun) {
+      if (wt) await stampCommits(ctx, lane);
+      complete(ctx, lane);
+    }
     return { ...result, disposition: wt ? "completed" : "abandoned" };
   }
   if (pending.kind === "sync") {

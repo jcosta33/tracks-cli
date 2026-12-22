@@ -7,6 +7,7 @@ async function command(
   args: readonly string[],
   cwd: string,
   signal?: AbortSignal,
+  extra?: Record<string, string>,
 ): Promise<{ code: number; out: Buffer; err: string }> {
   checkCancelled(signal);
   return new Promise((resolve, reject) => {
@@ -25,6 +26,7 @@ async function command(
         )
       )
         delete env[key as keyof typeof env];
+    Object.assign(env, extra);
     const child = spawn("git", [...args], {
       cwd,
       env,
@@ -59,11 +61,15 @@ export class Git {
     readonly commonDir: string,
     readonly signal?: AbortSignal,
   ) {}
-  run(args: readonly string[], cwd = this.root) {
-    return command(args, cwd, this.signal);
+  run(args: readonly string[], cwd = this.root, env?: Record<string, string>) {
+    return command(args, cwd, this.signal, env);
   }
-  async exec(args: readonly string[], cwd = this.root): Promise<string> {
-    const r = await this.run(args, cwd);
+  async exec(
+    args: readonly string[],
+    cwd = this.root,
+    env?: Record<string, string>,
+  ): Promise<string> {
+    const r = await this.run(args, cwd, env);
     if (r.code !== 0)
       throw new LanesError(
         "GIT_FAILED",

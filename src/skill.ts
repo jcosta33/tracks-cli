@@ -10,7 +10,7 @@ Use the standalone \`tracks\` executable and Git. Start with \`tracks --help\`, 
 
 ## Policy and identity
 
-Run \`tracks init [--base BRANCH] [--skip-skill]\` to create missing configuration and, unless skipped, install this skill. Review and commit \`lanes.toml\` on the policy branch before using the lifecycle commands. Rules come from the committed file on the local Git setting \`lanes.policyRef\`, not the worktree copy. Protect that branch as trusted policy. Repeat init preserves existing files. Credentials belong in the environment, not the configuration.
+Run \`tracks init [--base BRANCH] [--skip-skill]\` to create missing configuration and, unless skipped, install this skill. Review and commit \`lanes.toml\` on the policy branch before using the lifecycle commands. Rules come from the committed file on the local Git setting \`lanes.policyRef\`, not the worktree copy. Protect that branch as trusted policy. Repeat init preserves existing files. Credentials belong in the environment or the person's own user configuration, never in the repository. That user configuration can also make Tracks read policy from the host and act as separate author, reviewer and operator accounts; do not edit it or work around a refused role.
 
 The actor is \`--actor ACTOR\`, then \`LANES_ACTOR\`, then Git user.email. The owner opens and manages a track. An independent eligible reviewer reviews it. GitHub review uses the authenticated GitHub account, which must differ from the PR author. Follow the configured owners, reviewers, approval count, checks, and provider requirements.
 

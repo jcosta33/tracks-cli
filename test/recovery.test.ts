@@ -186,6 +186,7 @@ test("hosted result verifies squash and rebase object shapes", async () => {
       options: { cwd: repo },
       state: { version: 2 as const, lanes: { x: lane } },
       save: () => {},
+      policy: async () => policy,
       exclusive: <T>(_: string, fn: () => Promise<T>) => fn(),
     };
     const hash = (x: string) => createHash("sha256").update(x).digest("hex");

@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import type { Identity, Role } from "../../platform/user";
 import { LanesError, checkCancelled } from "../../runtime";
 import type {
   Host,
@@ -9,6 +10,8 @@ import type {
   Pull,
   RemoteGit,
 } from "../../ports/host";
+
+import { credentialFor, type Credential } from "./credentials";
 
 type Obj = Record<string, unknown>;
 const object = (v: unknown): Obj => {
@@ -128,6 +131,8 @@ export class GitHub implements Host {
   private readonly signal?: AbortSignal;
   private readonly fetcher: typeof fetch;
   private readonly token?: string;
+  private readonly credential?: Credential;
+  private readonly rulesetsOnly: boolean;
   constructor(
     repository: string,
     opts: {
@@ -135,6 +140,9 @@ export class GitHub implements Host {
       fetcher?: typeof fetch;
       apiUrl?: string;
       token?: string;
+      // Acts as this account instead of the token from the environment.
+      as?: { identity: Identity; role: Role; simulated: boolean };
+      rulesetsOnly?: boolean;
     } = {},
   ) {
     if (
@@ -175,6 +183,25 @@ export class GitHub implements Host {
     this.simulated = loopback;
     this.signal = opts.signal;
     this.fetcher = opts.fetcher ?? fetch;
+    this.rulesetsOnly = !!opts.rulesetsOnly;
+    if (opts.as) {
+      const { identity, role, simulated } = opts.as;
+      if (simulated !== loopback)
+        throw new LanesError(
+          "github_config",
+          simulated
+            ? "A simulated identity never reaches the real GitHub"
+            : "A real identity is never sent to a simulated host",
+        );
+      this.credential = credentialFor(
+        identity,
+        role,
+        repository,
+        (path, method, token, body) => this.send(token, path, method, body),
+        opts.signal,
+      );
+      return;
+    }
     this.token =
       opts.token ??
       (loopback
@@ -182,7 +209,7 @@ export class GitHub implements Host {
         : (process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN));
   }
   get authenticated(): boolean {
-    return !!this.token;
+    return !!this.token || !!this.credential;
   }
   get scope(): readonly string[] {
     return githubScope(this.repo);
@@ -199,12 +226,22 @@ export class GitHub implements Host {
     method = "GET",
     body?: unknown,
   ): Promise<unknown> {
+    const token = this.credential
+      ? await this.credential.token()
+      : this.token;
+    if (!token) throw new LanesError("github_auth", "GitHub token required");
+    return this.send(token, path, method, body);
+  }
+  private async send(
+    token: string,
+    path: string,
+    method: string,
+    body?: unknown,
+  ): Promise<unknown> {
     checkCancelled(this.signal);
-    if (!this.token)
-      throw new LanesError("github_auth", "GitHub token required");
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${this.token}`,
+      Authorization: `Bearer ${token}`,
       "X-GitHub-Api-Version": "2022-11-28",
     };
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -458,7 +495,51 @@ export class GitHub implements Host {
       );
     return { pull: current, changed: true };
   }
+  async gitAccess() {
+    if (!this.credential || this.simulated) return undefined;
+    const url = `https://github.com/${this.repo}.git`;
+    const basic = Buffer.from(
+      `x-access-token:${await this.credential.token()}`,
+    ).toString("base64");
+    // The environment keeps the token off the command line. The repository's own configuration
+    // is writable by the work in it, so hooks are off and the transport settings are fixed for
+    // exactly this address, which outranks anything broader.
+    const settings = [
+      ["credential.helper", ""],
+      ["core.hooksPath", "/dev/null"],
+      [`http.${url}.sslVerify`, "true"],
+      [`http.${url}.extraHeader`, ""],
+      [`http.${url}.extraHeader`, `Authorization: Basic ${basic}`],
+    ];
+    return {
+      url,
+      env: {
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_COUNT: String(settings.length),
+        ...Object.fromEntries(
+          settings.flatMap(([key, value], i) => [
+            [`GIT_CONFIG_KEY_${i}`, key!],
+            [`GIT_CONFIG_VALUE_${i}`, value!],
+          ]),
+        ),
+      },
+    };
+  }
+  // A regular file at the head of a branch.
+  async file(path: string, branch: string): Promise<Buffer> {
+    const found = object(
+      await this.request(`${this.root}/contents/${enc(path)}?ref=${enc(branch)}`),
+    );
+    if (found.type !== "file" || found.encoding !== "base64")
+      throw new LanesError("github_response", `${path} is not a regular file`);
+    return Buffer.from(text(found.content), "base64");
+  }
   async authenticatedActor(): Promise<string> {
+    if (this.credential) {
+      await this.credential.token();
+      return this.credential.login;
+    }
     return string(object(await this.request("user")).login);
   }
   async unresolvedThreads(n: number): Promise<number> {
@@ -717,7 +798,9 @@ export class GitHub implements Host {
     strategy: MergeStrategy,
     currentBase = true,
   ): Promise<void> {
-    const classic = await this.classicProtection(branch, currentBase);
+    const classic = this.rulesetsOnly
+      ? { satisfying: false, linearHistory: false }
+      : await this.classicProtection(branch, currentBase);
     const rules = await this.branchRules(branch);
     const refuse = (message: string): never => {
       throw new LanesError("github_protection", message);
