@@ -1,4 +1,4 @@
-import { LanesError, checkCancelled } from "./runtime";
+import { LanesError, checkCancelled } from "../../runtime";
 
 export type Pull = {
   number: number;

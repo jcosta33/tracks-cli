@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { GitHub } from '../src/github';
+import { GitHub } from '../src/adapters/github/host';
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
 const pull = { number: 4, html_url: 'https://github.com/acme/repo/pull/4', state: 'open', merged: false, merge_commit_sha: null, draft: false, user: { login: 'owner' }, head: { ref: 'feature', sha: A, repo: { full_name: 'acme/repo' } }, base: { ref: 'main', sha: B, repo: { full_name: 'acme/repo' } }, title: 'Title', body: '' };

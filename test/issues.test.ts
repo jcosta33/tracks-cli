@@ -3,10 +3,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseConfig } from "../src/config";
-import { GitHub } from "../src/github";
-import { GitHubIssues } from "../src/github-issues";
-import { issue } from "../src/issues";
+import { parseConfig } from "../src/platform/config";
+import { GitHub } from "../src/adapters/github/host";
+import { GitHubIssues } from "../src/adapters/github/issues";
+import { issue } from "../src/commands/issues";
 
 const policy = (extra = "") =>
   parseConfig(

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { checkCancelled, LanesError } from "./runtime";
+import { checkCancelled, LanesError } from "../runtime";
 export type Target = { ref: string; sha: string };
 export type Publication = {
   head: string;

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { Git } from "./git";
-import { LanesError } from "./runtime";
-import { workStates, type TrackerConfig, type WorkState } from "./tracker";
+import { LanesError } from "../runtime";
+import { workStates, type TrackerConfig, type WorkState } from "../ports/tracker";
 export type Config = {
   base: string;
   provider: "local" | "github";

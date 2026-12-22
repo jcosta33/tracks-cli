@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { resolve as pathResolve } from "node:path";
-import { checkCancelled, LanesError } from "./runtime";
+import { checkCancelled, LanesError } from "../runtime";
 
 async function command(
   args: readonly string[],

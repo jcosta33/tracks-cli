@@ -1,5 +1,5 @@
-import type { GitHub } from "./github";
-import { LanesError } from "./runtime";
+import type { GitHub } from "./host";
+import { LanesError } from "../../runtime";
 import {
   workStates,
   type Issue,
@@ -7,7 +7,7 @@ import {
   type Tracker,
   type TrackerConfig,
   type WorkState,
-} from "./tracker";
+} from "../../ports/tracker";
 
 type Obj = Record<string, unknown>;
 const malformed = (what: string): never => {

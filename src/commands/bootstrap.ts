@@ -1,11 +1,11 @@
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { Git } from "./git";
-import { GitHub } from "./github";
-import { actorFor, configTemplate, loadConfig, parseConfig } from "./config";
-import { LanesError } from "./runtime";
-import { Store } from "./state";
-import { skill } from "./skill";
+import { Git } from "../platform/git";
+import { GitHub } from "../adapters/github/host";
+import { actorFor, configTemplate, loadConfig, parseConfig } from "../platform/config";
+import { LanesError } from "../runtime";
+import { Store } from "../platform/state";
+import { skill } from "../skill";
 async function safePath(root: string, path: string): Promise<void> {
   const rel = relative(root, path);
   if (rel.startsWith("..") || rel.startsWith(sep))

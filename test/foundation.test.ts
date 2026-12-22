@@ -3,11 +3,11 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { discoverGit } from "../src/git";
-import { initialize, doctor } from "../src/bootstrap";
-import { loadConfig } from "../src/config";
+import { discoverGit } from "../src/platform/git";
+import { initialize, doctor } from "../src/commands/bootstrap";
+import { loadConfig } from "../src/platform/config";
 import { skill } from "../src/skill";
-import { Store } from "../src/state";
+import { Store } from "../src/platform/state";
 async function repo() {
   const dir = await mkdtemp(join(tmpdir(), "lanes-test-"));
   const git = (...args: string[]) => {
@@ -101,7 +101,7 @@ test("store serializes and persists across instances", async () => {
   }
 });
 test("config accepts check names with spaces and rejects invalid strategy", async () => {
-  const { parseConfig } = await import("../src/config");
+  const { parseConfig } = await import("../src/platform/config");
   expect(
     parseConfig(
       'version=1\nbase="main"\nrequiredChecks=["Build and test"]\nreviewers=["reviewer@example.test"]',

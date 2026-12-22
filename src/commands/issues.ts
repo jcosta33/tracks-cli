@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type { Config } from "./config";
-import { GitHub } from "./github";
-import { GitHubIssues } from "./github-issues";
-import { LanesError, type Options } from "./runtime";
+import type { Config } from "../platform/config";
+import { GitHub } from "../adapters/github/host";
+import { GitHubIssues } from "../adapters/github/issues";
+import { LanesError, type Options } from "../runtime";
 import type {
   Issue,
   IssueEvent,
   Tracker,
   TrackerConfig,
   WorkState,
-} from "./tracker";
+} from "../ports/tracker";
 
 export type IssueCommand = {
   kind: "issue";

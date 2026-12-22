@@ -1,9 +1,9 @@
-import { discoverGit } from "./git";
-import { loadConfig } from "./config";
-import { initialize, doctor } from "./bootstrap";
-import { Store } from "./state";
+import { discoverGit } from "./platform/git";
+import { loadConfig } from "./platform/config";
+import { initialize, doctor } from "./commands/bootstrap";
+import { Store } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
-import { status, open, claim, sync, cleanup, recoverLocal } from "./lifecycle";
+import { status, open, claim, sync, cleanup, recoverLocal } from "./commands/lifecycle";
 import {
   publish,
   ready,
@@ -12,9 +12,9 @@ import {
   readiness,
   merge,
   recoverDelivery,
-} from "./delivery";
-import { issue, type IssueCommand } from "./issues";
-import type { Context } from "./context";
+} from "./commands/delivery";
+import { issue, type IssueCommand } from "./commands/issues";
+import type { Context } from "./commands/context";
 
 export type Command =
   | IssueCommand

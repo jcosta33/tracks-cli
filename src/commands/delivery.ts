@@ -1,14 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { actorFor, loadConfig } from "./config";
-import { GitHub, type Pull } from "./github";
-import { LanesError } from "./runtime";
+import { actorFor, loadConfig } from "../platform/config";
+import { GitHub, type Pull } from "../adapters/github/host";
+import { LanesError } from "../runtime";
 import {
   validSummary,
   type ReviewSummary,
   type Evidence,
   type Lane,
   type Pending,
-} from "./state";
+} from "../platform/state";
 import {
   type Context,
   laneFor,

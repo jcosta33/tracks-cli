@@ -1,9 +1,9 @@
 import { realpathSync, existsSync } from "node:fs";
 import { resolve, isAbsolute } from "node:path";
-import { Git } from "./git";
-import { Config, actorFor } from "./config";
-import { Lane, Pending, State, Target } from "./state";
-import { LanesError, Options } from "./runtime";
+import { Git } from "../platform/git";
+import { Config, actorFor } from "../platform/config";
+import { Lane, Pending, State, Target } from "../platform/state";
+import { LanesError, Options } from "../runtime";
 export type Context = {
   git: Git;
   config: Config;

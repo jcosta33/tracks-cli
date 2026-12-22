@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { actorFor } from "./config";
+import { actorFor } from "../platform/config";
 import {
   Context,
   activeDescendants,
@@ -12,8 +12,8 @@ import {
   currentTarget,
   laneFor,
 } from "./context";
-import { LanesError } from "./runtime";
-import { Lane, Pending } from "./state";
+import { LanesError } from "../runtime";
+import { Lane, Pending } from "../platform/state";
 const fail = (s: string): never => {
   throw new LanesError("lane_state", s);
 };

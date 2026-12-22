@@ -91,9 +91,9 @@ test("publication recovery pins push destination and prior tip", async () => {
 }, 30000);
 
 test("hosted result verifies squash and rebase object shapes", async () => {
-  const { discoverGit } = await import("../src/git");
-  const { loadConfig } = await import("../src/config");
-  const { verifyHostedResult } = await import("../src/delivery");
+  const { discoverGit } = await import("../src/platform/git");
+  const { loadConfig } = await import("../src/platform/config");
+  const { verifyHostedResult } = await import("../src/commands/delivery");
   const { createHash } = await import("node:crypto");
   const root = await mkdtemp(join(tmpdir(), "lanes-shapes-")),
     repo = join(root, "repo"),
