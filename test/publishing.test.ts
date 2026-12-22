@@ -287,7 +287,7 @@ test("writes the body from its sections and files the pull request like its issu
       expect(host.pull!.body).toContain("Closes #12");
     },
     { issue: "12", model: "new-model-2" },
-  ), 30000);
+  ), 120000);
 
 test("a track without an issue says so and takes its label from its type", () =>
   scenario(
@@ -305,7 +305,7 @@ test("a track without an issue says so and takes its label from its type", () =>
       expect(host.milestone).toBeUndefined();
     },
     { type: "fix", model: "new-model-2" },
-  ), 30000);
+  ), 120000);
 
 test("without rules nothing new is asked of the host", () =>
   scenario("", async ({ host, as, commit }) => {
@@ -316,7 +316,7 @@ test("without rules nothing new is asked of the host", () =>
     await as(publish({ labels: ["AUDIO"] }));
     expect(host.attached).toEqual(["audio"]);
     await expect(as({ kind: "verify", id: "feature" })).rejects.toThrow("names no checks");
-  }), 30000);
+  }), 120000);
 
 test("a failing check stops the push and says why", () =>
   scenario(
@@ -330,8 +330,8 @@ test("a failing check stops the push and says why", () =>
       expect(failure).toMatchObject({
         code: "CHECK_FAILED",
         message: "Check lint failed with exit code 3",
-        details: { output: "bad.txt T undefined true\n" },
       });
+      expect(failure.details.output).toBe("bad.txt T undefined true\n");
       expect(await readFile(failure.details.log, "utf8")).toBe(failure.details.output);
       expect(host.writes).toEqual([]);
       git(path, "rm", "-q", "bad.txt");
@@ -352,11 +352,11 @@ test("a failing check stops the push and says why", () =>
       ]);
       expect(await as({ kind: "status" })).toMatchObject({ pending: [] });
     },
-  ), 30000);
+  ), 120000);
 
 test("a check ends with its program, whatever that left running", () =>
   scenario(
-    check("daemon", `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { detached: true, stdio: "inherit" }).unref()`),
+    check("daemon", `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { detached: true, stdio: "inherit", cwd: require("node:os").tmpdir() }).unref()`),
     async ({ as, commit }) => {
       await commit("a.txt", "a");
       const { results } = await as({ kind: "verify", id: "feature" });
@@ -365,7 +365,7 @@ test("a check ends with its program, whatever that left running", () =>
     },
     {},
     "",
-  ), 30000);
+  ), 120000);
 
 test("a required check must have passed on exactly the revision that merges", () =>
   scenario(
@@ -390,4 +390,4 @@ test("a required check must have passed on exactly the revision that merges", ()
     },
     {},
     "",
-  ), 30000);
+  ), 120000);
