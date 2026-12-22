@@ -84,7 +84,11 @@ export async function execute(
     });
     const stop = () => {
       try {
-        if (windows || !child.pid) child.kill("SIGKILL");
+        if (!child.pid) return;
+        if (windows)
+          spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+            stdio: "ignore",
+          }).on("error", () => child.kill());
         else process.kill(-child.pid, "SIGKILL");
       } catch {}
     };
@@ -105,6 +109,16 @@ export async function execute(
       settle(null);
     });
     child.on("close", settle);
+    child.on("exit", (result) => {
+      clearTimeout(timer);
+      // Something it left running can hold the output open for as long as it likes.
+      if (!windows) stop();
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        settle(result);
+      }, 1000).unref();
+    });
     // A program that ignores its input may close it early.
     child.stdin.on("error", () => {});
     child.stdin.end(options.input);

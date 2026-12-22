@@ -62,7 +62,7 @@ const label = (v: unknown): Label => {
 };
 // GitHub acts on these words before an issue number, a repository's issue or a full address.
 const closing =
-  /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)\b/gi;
+  /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+|GH-\d+|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)\b/gi;
 export const closingPhrases = (value: string): string[] => value.match(closing) ?? [];
 export function issueLine(id: string, closes: boolean, repository = ""): string {
   const name = /^\d+$/.test(id) ? `${repository}#${id}` : id;

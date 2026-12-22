@@ -5,7 +5,13 @@ import type { Check } from "../platform/config";
 import { execute } from "../platform/process";
 import type { Lane, Verification } from "../platform/state";
 import { LanesError } from "../runtime";
-import { assertCheckout, assertCurrent, laneFor, type Context } from "./context";
+import {
+  assertCheckout,
+  assertCurrent,
+  assertOwner,
+  laneFor,
+  type Context,
+} from "./context";
 
 const definition = (check: Check) =>
   createHash("sha256")
@@ -61,11 +67,20 @@ export async function runChecks(
       log,
       signal: ctx.options.signal,
     });
+    // What passed must be the committed revision, not something the check left in its place.
+    let moved: unknown;
+    try {
+      if ((await assertCheckout(ctx, lane, true)) !== head)
+        throw new LanesError("lane_state", "The track has another commit now");
+    } catch (error) {
+      moved = error;
+    }
     const record: Verification = {
       check: check.name,
       definition: definition(check),
       head,
       ...result,
+      ...(moved ? { code: null } : {}),
       at: new Date().toISOString(),
     };
     lane.verified = [
@@ -74,6 +89,12 @@ export async function runChecks(
     ];
     ctx.save(lane.id);
     results.push(record);
+    if (moved)
+      throw new LanesError(
+        "CHECK_FAILED",
+        `Check ${check.name} changed the track: ${(moved as Error).message}`,
+        { ...record, log, output: tail },
+      );
     if (record.code !== 0)
       throw new LanesError(
         "CHECK_FAILED",
@@ -86,9 +107,6 @@ export async function runChecks(
         }`,
         { ...record, log, output: tail },
       );
-    // The next check must see the committed revision too.
-    if ((await assertCheckout(ctx, lane, true)) !== head)
-      throw new LanesError("CHECK_FAILED", `Check ${check.name} moved the track`);
   }
   return results;
 }
@@ -119,6 +137,7 @@ export async function verification(
 }
 export async function verify(ctx: Context, id: string, name?: string) {
   const lane = laneFor(ctx, id);
+  await assertOwner(ctx, lane);
   const checks = ctx.config.checks.filter((c) => !name || c.name === name);
   if (!checks.length)
     throw new LanesError(

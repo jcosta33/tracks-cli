@@ -256,6 +256,7 @@ const json = process.argv.slice(2).includes("--json");
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());
 process.once("SIGTERM", () => controller.abort());
+process.once("SIGHUP", () => controller.abort());
 try {
   const p = parse(process.argv.slice(2));
   if (p.help)

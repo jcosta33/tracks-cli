@@ -111,7 +111,7 @@ function service() {
     ] as Label[],
     milestones: ["Beta"],
     issue: {
-      labels: [{ name: "audio" }, { name: "priority: high" }, { name: "gone" }],
+      labels: [{ name: "audio" }, { name: "Priority: high" }, { name: "gone" }],
       milestone: { title: "Beta" } as { title: string } | null,
     } as Record<string, unknown>,
     writes: [] as string[],
@@ -209,6 +209,7 @@ test("knows the phrases that close issues on GitHub", () => {
     "fixed: #1",
     "RESOLVE a/b#2",
     "close https://github.com/a/b/issues/3",
+    "Fixes GH-9",
     "fixes https://www.github.com/a/b/pull/3",
   ])
     expect(closingPhrases(`x ${phrase} y`)).toEqual([phrase]);
@@ -262,6 +263,19 @@ test("writes the body from its sections and files the pull request like its issu
       expect(host.pull!.body).toContain("on time.\n\n### How to test\nPlay two songs.\n\n### Issues\nRelated #12\n");
       await as(publish({ summary: "Better." }));
       expect(host.pull!.body).toContain("Related #12");
+
+      // Text written by hand on GitHub stays.
+      host.pull!.body = `Hello.\n\n${host.pull!.body}\nMore notes.\n`;
+      await as(publish({ test: "```sh\n### What\n```" }));
+      expect(host.pull!.body).toBe(
+        "Hello.\n\n### What\nBetter.\n\n### How to test\n```sh\n### What\n```\n\n### Issues\nRelated #12\n\nMore notes.\n",
+      );
+      for (const [before, after] of [["<!--", "-->"], ["```", "```"], ["~~~", ""]]) {
+        const whole = host.pull!.body;
+        const hidden = `${before}\n${whole.replaceAll("```", "")}\n${after}`;
+        await expect(as(publish({ body: hidden }))).rejects.toThrow("lacks the section");
+      }
+      await expect(as(publish({ test: "<!-- nothing -->" }))).rejects.toThrow("is empty");
 
       // A body edited on GitHub still has to follow the rules, here and before a merge.
       host.pull!.body = "Fixes #9";
@@ -326,7 +340,7 @@ test("a failing check stops the push and says why", () =>
       expect(host.writes).toEqual(["POST /pulls"]);
       const slow = as({ kind: "verify", id: "feature", check: "slow" });
       await expect(slow).rejects.toThrow("longer than 1 seconds");
-      await expect(as({ kind: "verify", id: "feature", check: "messy" })).rejects.toThrow("dirty");
+      await expect(as({ kind: "verify", id: "feature", check: "messy" })).rejects.toThrow("changed the track");
       await rm(join(path, "left.txt"));
       await expect(as({ kind: "verify", id: "feature", check: "none" })).rejects.toThrow("no check named");
       // Nothing in docs changed, so that check does not apply.
@@ -334,16 +348,29 @@ test("a failing check stops the push and says why", () =>
       expect(verified.map((v: any) => [v.check, v.state])).toEqual([
         ["lint", "pass"],
         ["slow", "fail"],
-        ["messy", "pass"],
+        ["messy", "fail"],
       ]);
       expect(await as({ kind: "status" })).toMatchObject({ pending: [] });
     },
   ), 30000);
 
+test("a check ends with its program, whatever that left running", () =>
+  scenario(
+    check("daemon", `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { detached: true, stdio: "inherit" }).unref()`),
+    async ({ as, commit }) => {
+      await commit("a.txt", "a");
+      const { results } = await as({ kind: "verify", id: "feature" });
+      expect(results[0]).toMatchObject({ code: 0, timedOut: false });
+      expect(results[0].durationMs).toBeLessThan(15000);
+    },
+    {},
+    "",
+  ), 30000);
+
 test("a required check must have passed on exactly the revision that merges", () =>
   scenario(
     check("unit", "", "required=true"),
-    async ({ as, commit }) => {
+    async ({ as, commit, path }) => {
       await commit("a.txt", "a");
       const blockers = async () => (await as({ kind: "readiness", id: "feature" })).blockers;
       const missing = "Check unit has not run on this revision; run tracks verify feature";
@@ -356,6 +383,9 @@ test("a required check must have passed on exactly the revision that merges", ()
       expect(await blockers()).not.toContain(missing);
       await commit("b.txt", "b");
       expect(await blockers()).toContain(missing);
+      await expect(
+        run({ kind: "verify", id: "feature" }, { cwd: path, actor: "someone" }),
+      ).rejects.toThrow("belongs to");
       await expect(as({ kind: "merge", id: "feature" })).rejects.toThrow();
     },
     {},

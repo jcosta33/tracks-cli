@@ -61,24 +61,37 @@ function assertTitle(ctx: Context, title: string): void {
   )
     refuse("The title closes an issue; only the issue section may do that");
 }
-// Splits a body into the parts policy names. Every heading must be there once and in order.
-function readSections(rules: PullRequestRules, body: string): Map<string, string> {
-  const lines = body.split(/\r?\n/);
+const blank = (text: string) => text.replace(/[^\n]/g, "");
+const withoutComments = (body: string) =>
+  body.replace(/<!--[\s\S]*?(?:-->|$)/g, blank);
+// What readers see as text: no comments and no code blocks, with every line still in its place.
+const visible = (body: string) =>
+  withoutComments(body).replace(
+    /^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))|$)/gm,
+    blank,
+  );
+// Splits a body into the parts policy names, and what comes before them. Every heading must be
+// there once and in order.
+function readSections(rules: PullRequestRules, raw: string): Map<string, string> {
+  const body = raw.replace(/\r\n/g, "\n");
+  const lines = body.split("\n");
+  const seen = visible(body).split("\n");
   const starts = rules.sections.map(({ heading }) => {
-    const found = lines.flatMap((line, i) => (line.trim() === heading ? [i] : []));
+    const found = seen.flatMap((line, i) => (line.trim() === heading ? [i] : []));
     if (!found.length) refuse(`The body lacks the section ${heading}`);
     if (found.length > 1) refuse(`The body repeats the section ${heading}`);
     return found[0]!;
   });
-  return new Map(
-    rules.sections.map(({ heading, from }, i) => {
+  return new Map([
+    ["before", lines.slice(0, starts[0]).join("\n").trim()],
+    ...rules.sections.map(({ heading, from }, i): [string, string] => {
       const end = starts[i + 1] ?? lines.length;
       if (end < starts[i]!) refuse("The sections of the body are out of order");
       const content = lines.slice(starts[i]! + 1, end).join("\n").trim();
-      if (!content) refuse(`The section ${heading} is empty`);
+      if (!withoutComments(content).trim()) refuse(`The section ${heading} is empty`);
       return [from, content];
     }),
-  );
+  ]);
 }
 function assertBody(ctx: Context, lane: Lane, title: string, body: string): void {
   const rules = rulesOf(ctx);
@@ -95,7 +108,7 @@ function assertBody(ctx: Context, lane: Lane, title: string, body: string): void
   const issue = parts.get("issue");
   if (!issue) return;
   const { empty } = rules.sections.find((s) => s.from === "issue")!;
-  const lines = issue.split("\n").map((line) => line.trim());
+  const lines = visible(issue).split("\n").map((line) => line.trim());
   const allowed = lane.issue
     ? [linkLine(ctx, lane, true), linkLine(ctx, lane, false)]
     : [empty];
@@ -155,22 +168,18 @@ async function planText(
       return previous.get(from);
     };
     if (link && lane.issue) {
-      const relates =
-        given.link === undefined && kept("issue")
-          ? kept("issue")!.split("\n").some((l) => l.trim() === linkLine(ctx, lane, false))
-          : given.link === "relates";
-      parts.issue = linkLine(ctx, lane, !relates);
-    } else if (link) {
-      if (given.link) usage("--link needs a track with an issue");
-      parts.issue = link.empty;
-    }
-    body = rules.sections
+      if (given.link === undefined) parts.issue = kept("issue");
+      parts.issue ??= linkLine(ctx, lane, given.link !== "relates");
+    } else if (given.link) usage("--link needs an issue section and a track with an issue");
+    else if (link) parts.issue = kept("issue") ?? link.empty;
+    const texts = rules.sections
       .map(({ heading, from }) => {
         const content = (parts[from] ?? kept(from))?.trim();
         if (!content) return usage(`Policy requires --${from}`);
         return `${heading}\n${content}\n`;
-      })
-      .join("\n");
+      });
+    if (previous?.get("before")) texts.unshift(`${previous.get("before")}\n`);
+    body = texts.join("\n");
   }
   if (ctx.config.pullRequest) assertBody(ctx, lane, title, body ?? current?.body ?? "");
   return {
@@ -194,7 +203,7 @@ async function planLabels(
   const wanted = new Map<string, "issue" | "type" | "flag">();
   if (issue && rules.fromIssue)
     for (const name of issue.labels)
-      if (!rules.exclude.some((start) => name.startsWith(start))) wanted.set(name, "issue");
+      if (!rules.exclude.some((start) => name.toLowerCase().startsWith(start.toLowerCase()))) wanted.set(name, "issue");
   const byType =
     lane.type && Object.hasOwn(rules.types, lane.type) && rules.types[lane.type];
   if (byType && !(issue && rules.fromIssue)) wanted.set(byType, "type");
