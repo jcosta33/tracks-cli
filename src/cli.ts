@@ -4,12 +4,12 @@ import { LanesError } from "./runtime";
 const help = `tracks — manage changes in isolated Git worktrees
 
 Usage: tracks [global options] <command> [arguments] [options]
-Commands: init, doctor, status, open, claim, sync, publish, review, checks, readiness, merge, recover, cleanup
+Commands: init, doctor, status, open, claim, sync, publish, ready, review, checks, readiness, merge, recover, cleanup
   init [--base BRANCH] [--skip-skill]
   open ID [--parent ID]
   publish ID [--title TITLE] [--body BODY]
   review ID [--verdict approve|request-changes --signature SHA [--body BODY] [--summary JSON]]
-  claim|sync|checks|readiness|merge|cleanup ID
+  claim|sync|ready|checks|readiness|merge|cleanup ID
 Global: --repo PATH  --actor ACTOR  --dry-run  --json  --non-interactive  --help  --version
 `;
 function parse(args: string[]): {
@@ -79,6 +79,7 @@ function parse(args: string[]): {
     open: ["parent"],
     claim: [],
     sync: [],
+    ready: [],
     publish: ["title", "body"],
     review: ["verdict", "signature", "body", "summary"],
     readiness: [],
@@ -149,6 +150,7 @@ function parse(args: string[]): {
     }
     case "claim":
     case "sync":
+    case "ready":
     case "readiness":
     case "checks":
     case "merge":

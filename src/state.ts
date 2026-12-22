@@ -54,7 +54,14 @@ export type Lane = {
   reviews: Receipt[];
 };
 export type Pending = {
-  kind: "open" | "sync" | "publish" | "review" | "merge" | "cleanup";
+  kind:
+    | "open"
+    | "sync"
+    | "publish"
+    | "ready"
+    | "review"
+    | "merge"
+    | "cleanup";
   laneId: string;
   before?: string;
   target?: Target;
@@ -148,9 +155,15 @@ function decode(raw: string): State {
       (!s.pending ||
         typeof s.pending !== "object" ||
         Array.isArray(s.pending) ||
-        !["open", "sync", "publish", "review", "merge", "cleanup"].includes(
-          String((s.pending as Record<string, unknown>).kind),
-        ) ||
+        ![
+          "open",
+          "sync",
+          "publish",
+          "ready",
+          "review",
+          "merge",
+          "cleanup",
+        ].includes(String((s.pending as Record<string, unknown>).kind)) ||
         typeof (s.pending as Record<string, unknown>).laneId !== "string")
     )
       throw 0;
