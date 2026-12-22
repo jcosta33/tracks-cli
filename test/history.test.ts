@@ -82,6 +82,12 @@ test("stats measure how tracks move", () => {
     unreadableLines: 1,
   });
   expect(stats({ steps, unreadable: 0 }, 2, now).tracks).toEqual({ seen: 2, merged: 0, retired: 1 });
+  // A late cleanup or refusal does not bring old results back.
+  const late = [...steps, at(305, "a", "cleanup"), at(305, "a", "merge", { code: "X" })];
+  const recent = stats({ steps: late, unreadable: 0 }, 2, now);
+  expect(recent.tracks).toEqual({ seen: 2, merged: 0, retired: 1 });
+  expect(recent.changesRequested.total).toBe(0);
+  expect(recent.hours.onHold).toEqual({ tracks: 1, median: 3, slowest: 3 });
   expect(stats({ steps: [], unreadable: 0 }, undefined).tracks.seen).toBe(0);
 });
 
@@ -93,6 +99,10 @@ test("steps are recorded, and a history that cannot be written stops nothing", (
     await expect(as({ kind: "sync", id: "one" }, "stranger")).rejects.toThrow();
     await as({ kind: "hold", id: "one", reason: "A secret plan" });
     await as({ kind: "status" });
+    await expect(as({ kind: "sync", id: "not a slug, secret" })).rejects.toThrow();
+    await expect(as({ kind: "sync", id: "unknown" })).rejects.toThrow();
+    // Checking the ownership opens nothing.
+    await as({ kind: "claim", id: "one" });
     const lines = readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(lines.map((l) => [l.id, l.step, !!l.code])).toEqual([
       ["one", "open", false],
@@ -108,6 +118,7 @@ test("steps are recorded, and a history that cannot be written stops nothing", (
     rmSync(file);
     mkdirSync(file);
     expect(await as({ kind: "resume", id: "one" })).toMatchObject({ resumed: true });
+    await expect(as({ kind: "stats" })).rejects.toMatchObject({ code: "HISTORY_UNREADABLE" });
   }), 60000);
 
 test("doctor reports what slows down or blocks Git", () =>

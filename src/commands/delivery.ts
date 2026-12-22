@@ -1242,7 +1242,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
     if (marked.length !== 1 || matches.length !== 1)
       fail("Review outcome is unknown");
     complete(ctx, lane);
-    return { recovered: "reviewed" };
+    return { recovered: "reviewed", verdict: pending.receipt.verdict };
   }
   if (
     pending.kind === "ready" &&

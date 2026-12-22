@@ -14,7 +14,8 @@ const tally = (names: string[]) => {
   return Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1]));
 };
 
-// What the recorded steps say about how work moves, counting tracks that had a step in the period.
+// What the recorded steps say about how work moves. A period counts what ended in it, wherever it
+// began, so that old results do not come back with a late cleanup.
 export function stats(
   recorded: { steps: Step[]; unreadable: number },
   days: number | undefined,
@@ -24,7 +25,9 @@ export function stats(
     throw new LanesError("USAGE", "--days takes a positive number");
   const since = days === undefined ? 0 : now - days * 86_400_000;
   const recent = recorded.steps.filter((s) => Date.parse(s.at) >= since);
-  const ids = new Set(recent.map((s) => s.id));
+  const ids = new Set(
+    recent.filter((s) => !s.code && s.step !== "cleanup").map((s) => s.id),
+  );
   const tracks = [...ids].map((id) => {
     const own = recorded.steps.filter((s) => s.id === id && !s.code);
     const time = (found: Step | undefined) => found && Date.parse(found.at);
@@ -32,25 +35,30 @@ export function stats(
       time(own.find((s) => steps.includes(s.step)));
     const last = (...steps: string[]) =>
       time(own.findLast((s) => steps.includes(s.step)));
+    const within = (n: number | undefined) =>
+      n !== undefined && n >= since ? n : undefined;
     let held = 0;
     let from: number | undefined;
     for (const s of own) {
       if (s.step === "hold") from ??= Date.parse(s.at);
       else if (from !== undefined && ["resume", "retire", "merge"].includes(s.step)) {
-        held += Date.parse(s.at) - from;
+        held += Math.max(0, Date.parse(s.at) - Math.max(from, since));
         from = undefined;
       }
     }
-    if (from !== undefined) held += now - from;
+    if (from !== undefined) held += now - Math.max(from, since);
     return {
       opened: first("open", "claim"),
       published: first("publish"),
       judged: time(own.find((s) => s.verdict)),
       approved: time(own.findLast((s) => s.verdict === "approve")),
-      merged: last("merge"),
-      retired: last("retire"),
-      rounds: own.filter((s) => s.verdict === "request-changes").length,
-      replaced: own.filter((s) => s.replaced).length,
+      merged: within(last("merge")),
+      retired: within(last("retire")),
+      verdicts: recent.filter((s) => s.id === id && !s.code && s.verdict).length,
+      rounds: recent.filter(
+        (s) => s.id === id && !s.code && s.verdict === "request-changes",
+      ).length,
+      replaced: recent.filter((s) => s.id === id && s.replaced).length,
       held,
     };
   });
@@ -59,7 +67,9 @@ export function stats(
     spread(
       tracks.flatMap((t) => {
         const [a, b] = [t[from], t[to]];
-        return a !== undefined && b !== undefined && b >= a ? [b - a] : [];
+        return a !== undefined && b !== undefined && b >= a && b >= since
+          ? [b - a]
+          : [];
       }),
     );
   const sum = (key: "rounds" | "replaced") => tracks.reduce((n, t) => n + t[key], 0);
@@ -81,7 +91,7 @@ export function stats(
     changesRequested: {
       total: sum("rounds"),
       tracksByRounds: tally(
-        tracks.filter((t) => t.judged !== undefined).map((t) => String(t.rounds)),
+        tracks.filter((t) => t.verdicts).map((t) => String(t.rounds)),
       ),
     },
     pushesOverRunningChecks: sum("replaced"),

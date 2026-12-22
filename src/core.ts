@@ -319,7 +319,13 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
   };
   if (readOnly || id === undefined) return execute();
   const started = performance.now();
-  const note = (outcome: Partial<Step>) =>
+  const note = (outcome: Partial<Step>) => {
+    try {
+      // What was typed for a track that does not exist can be anything.
+      if (!Object.hasOwn(store.read().lanes, id)) return;
+    } catch {
+      return;
+    }
     remember(git.commonDir, {
       at: new Date().toISOString(),
       id,
@@ -327,6 +333,7 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
       ms: Math.round(performance.now() - started),
       ...outcome,
     });
+  };
   // One command at a time per track. Starting on a parent also keeps the parent from being
   // merged or cleaned up meanwhile.
   const names = [id];
@@ -334,8 +341,10 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
     names.push(command.parent);
   try {
     const result = await store.holding(names, execute);
-    // Looking for a merge made on the host is a step only when there was one.
-    if (command.kind !== "record" || result)
+    // Looking for a merge made on the host is a step only when there was one, and so is claiming
+    // a track that is claimed already.
+    const { path } = (result ?? {}) as { path?: string };
+    if (command.kind === "record" ? result : command.kind !== "claim" || path)
       note({
         ...(command.kind === "recover" ? recoveredStep(result) : {}),
         ...(command.kind === "review" ? { verdict: command.verdict } : {}),
@@ -352,7 +361,10 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
 }
 // A recovery that finds the step done finishes that step.
 function recoveredStep(result: unknown): Partial<Step> {
-  const { recovered, kind, disposition } = (result ?? {}) as Record<string, unknown>;
+  const { recovered, kind, disposition, verdict } = (result ?? {}) as Record<string, unknown>;
+  if (recovered === "reviewed")
+    return { step: "review", verdict: verdict as Step["verdict"] };
+  if (kind === "open" && disposition === "completed") return { step: "open" };
   if (recovered === "merged") return { step: "merge" };
   if (recovered === "published") return { step: "publish" };
   return kind === "retire" && disposition === "completed" ? { step: "retire" } : {};

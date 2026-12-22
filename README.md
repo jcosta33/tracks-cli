@@ -335,7 +335,8 @@ A required check with the right name from somewhere else shows as `untrusted` an
 A failed check shows the host's `reason`, such as `timed_out`.
 
 When a push may cancel checks that still run on the previous commit, `tracks publish` lists them as
-`replaced`, and `--dry-run` shows them before anything is pushed.
+`replaced`, and `--dry-run` shows them before anything is pushed. With `keepRunningChecks`, a check
+that never finishes blocks every push until it is cancelled on the host.
 
 Tracks closes the issue only when the pull request has the line that closes it, so
 `--link relates` leaves it open. With [separate accounts](#accounts-and-trusted-policy) the operator
@@ -376,7 +377,8 @@ delete it at any time.
 
 `tracks stats [--days N]` reads it and shows the hours between opening, publishing, the first verdict,
 approval and merge, how often changes were requested, pushes over running checks, and refusals by
-code. It counts only what ran on this machine, so reviews made elsewhere are missing. Use it to see
+code. With `--days` it counts what ended in that period. It knows only what ran on this machine, so
+reviews made elsewhere are missing. Use it to see
 whether a change in your process helped.
 
 `tracks doctor` lists under `health` what slows down or blocks Git for every track: old lock files,

@@ -15,7 +15,9 @@ export type Step = {
   replaced?: true;
 };
 const fileOf = (commonDir: string) => join(commonDir, "lanes", "history.jsonl");
-const link = (file: string) => existsSync(file) && lstatSync(file).isSymbolicLink();
+// Also true for a link whose target is missing.
+const link = (file: string) =>
+  !!lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink();
 
 // Appends one line, which the system writes at once. History is there to learn from, so a line
 // that cannot be written is dropped instead of failing the step it describes.
@@ -41,9 +43,15 @@ function step(line: string): Step | undefined {
 }
 export function history(commonDir: string): { steps: Step[]; unreadable: number } {
   const file = fileOf(commonDir);
-  if (!existsSync(file)) return { steps: [], unreadable: 0 };
   if (link(file)) throw new LanesError("UNSAFE_PATH", "Symlink in state storage");
-  const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+  if (!existsSync(file)) return { steps: [], unreadable: 0 };
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    throw new LanesError("HISTORY_UNREADABLE", `Cannot read ${file}`);
+  }
+  const lines = text.split("\n").filter(Boolean);
   const steps = lines.flatMap((line) => step(line) ?? []);
   return { steps, unreadable: lines.length - steps.length };
 }

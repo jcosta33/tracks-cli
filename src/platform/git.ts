@@ -81,12 +81,15 @@ export class Git {
   async run(args: readonly string[], cwd = this.root, env?: Record<string, string>) {
     // Many worktrees share one repository, and Git gives up at once on a file another command
     // holds. These commands change nothing before they have it, so they can wait a moment.
+    const waits = ["config", "update-ref", "fetch"].includes(args[0]!);
+    // Git translates its messages, and the one below has to be recognized.
+    const extra = waits ? { LC_ALL: "C", ...env } : env;
     for (let wait = 50; ; wait *= 2) {
-      const result = await command(args, cwd, this.signal, env, this.withoutTokens);
+      const result = await command(args, cwd, this.signal, extra, this.withoutTokens);
       if (
         !result.code ||
         wait > 1600 ||
-        !["config", "update-ref", "fetch"].includes(args[0]!) ||
+        !waits ||
         !/(\.lock'?: File exists|could not lock config file)/.test(result.err)
       )
         return result;
