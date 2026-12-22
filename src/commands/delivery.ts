@@ -405,6 +405,33 @@ async function assertCommitIdentity(ctx: Context, base: string, head: string) {
   if (other)
     fail(`Every commit must be made as ${commit.email}, but one is by ${other}`);
 }
+// Many services stop the checks of a commit when the next one arrives, and what they did is lost.
+async function runningChecks(ctx: Context, head: string) {
+  if (!ctx.host) return undefined;
+  const { keepRunningChecks } = ctx.config.delivery;
+  let running;
+  try {
+    running = (await ctx.host.checks(head)).filter((c) => c.state === "pending");
+  } catch (error) {
+    if (keepRunningChecks || (error instanceof LanesError && error.code === "CANCELLED"))
+      throw error;
+    // Only advice is lost.
+    return undefined;
+  }
+  if (!running.length) return undefined;
+  const found = {
+    head,
+    checks: running.map(({ name, since }) => ({ name, ...(since ? { since } : {}) })),
+    note: "Checks were still running on the previous commit. This push may cancel them",
+  };
+  if (keepRunningChecks)
+    throw new LanesError(
+      "CHECKS_RUNNING",
+      `Checks still run on ${head}: ${running.map((c) => c.name).join(", ")}. Publish when they are done`,
+      found.checks,
+    );
+  return found;
+}
 export async function publish(
   ctx: Context,
   id: string,
@@ -433,6 +460,8 @@ export async function publish(
       fail(`Track is already recorded as written by ${lane.model}`);
     lane.model = model;
   }
+  const replaced =
+    priorTip && priorTip !== head ? await runningChecks(ctx, priorTip) : undefined;
   const plan = await planPublication(ctx, lane, revision, given);
   const beforePush = ctx.config.checks.filter((check) => check.publish);
   if (ctx.options.dryRun)
@@ -442,6 +471,7 @@ export async function publish(
       remote,
       ...(ctx.config.pullRequest ? { plan } : {}),
       ...(beforePush.length ? { checks: beforePush.map((c) => c.name) } : {}),
+      ...(replaced ? { replaced } : {}),
     };
   await runChecks(ctx, lane, beforePush, revision, plan);
   begin(ctx, {
@@ -478,7 +508,11 @@ export async function publish(
   lane.publication = publication;
   complete(ctx, lane);
   if (publication.number) await applyLabels(ctx, publication.number, plan);
-  return { publication, ...(plan.notes.length ? { notes: plan.notes } : {}) };
+  return {
+    publication,
+    ...(plan.notes.length ? { notes: plan.notes } : {}),
+    ...(replaced ? { replaced } : {}),
+  };
 }
 export async function ready(ctx: Context, id: string) {
   const lane = laneFor(ctx, id);

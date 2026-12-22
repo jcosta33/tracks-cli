@@ -6,6 +6,7 @@ import {
   type Role,
 } from "./platform/user";
 import { initialize, doctor } from "./commands/bootstrap";
+import { history, remember, type Step } from "./platform/history";
 import { Store, type State } from "./platform/state";
 import { LanesError, checkCancelled, type Options } from "./runtime";
 import {
@@ -43,6 +44,7 @@ import {
   type RetireOptions,
 } from "./commands/closing";
 import type { PublishOptions } from "./commands/publication";
+import { stats } from "./commands/stats";
 import { verify } from "./commands/checks";
 import { issue, type IssueCommand } from "./commands/issues";
 import { assertSettled, laneFor, type Context } from "./commands/context";
@@ -51,6 +53,7 @@ export type Command =
   | IssueCommand
   | { kind: "init"; base?: string; skipSkill?: boolean }
   | { kind: "doctor" | "status" }
+  | { kind: "stats"; days?: number }
   | { kind: "recover"; id?: string }
   | ({ kind: "open"; id: string } & TrackOptions)
   | ({ kind: "claim"; id: string; path?: string } & TrackOptions)
@@ -94,6 +97,7 @@ export type RunResults = {
   init: Awaited<ReturnType<typeof initialize>>;
   doctor: Awaited<ReturnType<typeof doctor>>;
   status: Awaited<ReturnType<typeof status>>;
+  stats: ReturnType<typeof stats>;
   open: Awaited<ReturnType<typeof open>>;
   claim: Awaited<ReturnType<typeof claim>>;
   sync: Awaited<ReturnType<typeof sync>>;
@@ -160,6 +164,7 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
       skipSkill: command.skipSkill,
       dryRun: options.dryRun,
     });
+  if (command.kind === "stats") return stats(history(git.commonDir), command.days);
   git.withoutTokens = !!userRepository(git.root)?.identities;
   const policy = async (role: Role = "author"): Promise<Policy> => {
     const user = userRepository(git.root);
@@ -313,12 +318,44 @@ async function runCommand(command: Internal, options: Options): Promise<unknown>
     throw new LanesError("USAGE", "Unknown command");
   };
   if (readOnly || id === undefined) return execute();
+  const started = performance.now();
+  const note = (outcome: Partial<Step>) =>
+    remember(git.commonDir, {
+      at: new Date().toISOString(),
+      id,
+      step: command.kind === "record" ? "merge" : command.kind,
+      ms: Math.round(performance.now() - started),
+      ...outcome,
+    });
   // One command at a time per track. Starting on a parent also keeps the parent from being
   // merged or cleaned up meanwhile.
   const names = [id];
   if ((command.kind === "open" || command.kind === "claim") && command.parent)
     names.push(command.parent);
-  return store.holding(names, execute);
+  try {
+    const result = await store.holding(names, execute);
+    // Looking for a merge made on the host is a step only when there was one.
+    if (command.kind !== "record" || result)
+      note({
+        ...(command.kind === "recover" ? recoveredStep(result) : {}),
+        ...(command.kind === "review" ? { verdict: command.verdict } : {}),
+        ...((result as { replaced?: unknown } | undefined)?.replaced
+          ? { replaced: true }
+          : {}),
+      });
+    return result;
+  } catch (error) {
+    if (command.kind !== "record")
+      note({ code: error instanceof LanesError ? error.code : "UNEXPECTED" });
+    throw error;
+  }
+}
+// A recovery that finds the step done finishes that step.
+function recoveredStep(result: unknown): Partial<Step> {
+  const { recovered, kind, disposition } = (result ?? {}) as Record<string, unknown>;
+  if (recovered === "merged") return { step: "merge" };
+  if (recovered === "published") return { step: "publish" };
+  return kind === "retire" && disposition === "completed" ? { step: "retire" } : {};
 }
 function onlyPending(state: State): string | undefined {
   const ids = Object.values(state.lanes)

@@ -309,6 +309,7 @@ receipt = true                # leave a comment on the pull request before mergi
 requireReport = true          # merge needs --report; needs receipt
 pullRequestMessage = true     # commit message: "title (#number)" and the pull request's text
 checksFrom = "github-actions" # checks in requiredChecks count only from this GitHub App
+keepRunningChecks = true      # refuse a push while checks of the previous commit run
 closeIssue = true             # close the track's issue after the merge; needs [tracker]
 ```
 
@@ -332,6 +333,9 @@ issue from there, because GitHub does not read Markdown in commit messages.
 
 A required check with the right name from somewhere else shows as `untrusted` and blocks the merge.
 A failed check shows the host's `reason`, such as `timed_out`.
+
+When a push may cancel checks that still run on the previous commit, `tracks publish` lists them as
+`replaced`, and `--dry-run` shows them before anything is pushed.
 
 Tracks closes the issue only when the pull request has the line that closes it, so
 `--link relates` leaves it open. With [separate accounts](#accounts-and-trusted-policy) the operator
@@ -363,6 +367,20 @@ closes it. A failure to close it appears in the result and never undoes a merge.
   remote. A branch that moved, is checked out here, or whose merge is gone from the base stays. The
   remote branch also stays while a pull request from it or into it is open. Branches of retired tracks
   always stay.
+
+### History and health
+
+Tracks appends each finished or refused step to `lanes/history.jsonl` in Git's common directory: the
+time, track, step, duration, verdict and error code, and no texts. It stays on this machine. You can
+delete it at any time.
+
+`tracks stats [--days N]` reads it and shows the hours between opening, publishing, the first verdict,
+approval and merge, how often changes were requested, pushes over running checks, and refusals by
+code. It counts only what ran on this machine, so reviews made elsewhere are missing. Use it to see
+whether a change in your process helped.
+
+`tracks doctor` lists under `health` what slows down or blocks Git for every track: old lock files,
+failed maintenance, a crowded object store and checkouts whose folder is gone. It changes nothing.
 
 ### Stacks
 

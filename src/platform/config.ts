@@ -44,6 +44,8 @@ export type DeliveryRules = {
   pullRequestMessage: boolean;
   // The only program whose required checks count.
   checksFrom?: string;
+  // Refuse a push while checks of the previous commit still run, instead of only saying so.
+  keepRunningChecks: boolean;
   // Close the issue that the pull request closes, whether or not the service does.
   closeIssue: boolean;
 };
@@ -360,6 +362,7 @@ function parseDelivery(raw: unknown): DeliveryRules {
     "receipt",
     "pullRequestMessage",
     "checksFrom",
+    "keepRunningChecks",
     "closeIssue",
   ]);
   if (data.checksFrom !== undefined && !oneLine(data.checksFrom))
@@ -369,6 +372,7 @@ function parseDelivery(raw: unknown): DeliveryRules {
     receipt: flag(data.receipt, "delivery receipt"),
     pullRequestMessage: flag(data.pullRequestMessage, "delivery pullRequestMessage"),
     ...(data.checksFrom === undefined ? {} : { checksFrom: data.checksFrom as string }),
+    keepRunningChecks: flag(data.keepRunningChecks, "delivery keepRunningChecks"),
     closeIssue: flag(data.closeIssue, "delivery closeIssue"),
   };
 }

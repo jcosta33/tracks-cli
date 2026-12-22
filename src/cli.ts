@@ -4,7 +4,7 @@ import { LanesError } from "./runtime";
 const help = `tracks — manage changes in isolated Git worktrees
 
 Usage: tracks [global options] <command> [arguments] [options]
-Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, retire, recover, cleanup, prune
+Commands: init, doctor, issue, status, stats, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, retire, recover, cleanup, prune
   init [--base BRANCH] [--skip-skill]
   issue show|claim NUMBER
   issue release NUMBER --claim TOKEN
@@ -12,6 +12,7 @@ Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready
   issue file --title TITLE --body TEXT|@FILE [--label NAME]... [--milestone TITLE] [--to ready|backlog]
   issue edit NUMBER --edits JSON|@FILE
   issue close NUMBER [--by NUMBER] [--reason TEXT]
+  stats [--days N]
   open ID [--parent ID] [--type TYPE] [--issue ISSUE] [--model MODEL]
   claim ID [--path PATH] [the options of open]
   verify ID [--check NAME]
@@ -81,6 +82,7 @@ function parse(args: string[]): {
     "reason",
     "report",
     "by",
+    "days",
     "to",
     "edits",
   ]);
@@ -129,6 +131,7 @@ function parse(args: string[]): {
     doctor: [],
     issue: [...new Set(Object.values(issueOptions).flat())],
     status: [],
+    stats: ["days"],
     recover: [],
     open: ["parent", "type", "issue", "model"],
     claim: ["parent", "type", "issue", "model", "path"],
@@ -228,7 +231,7 @@ function parse(args: string[]): {
     };
   }
   const needsId =
-    !["init", "doctor", "status", "recover", "prune"].includes(kind) &&
+    !["init", "doctor", "status", "stats", "recover", "prune"].includes(kind) &&
     !flags.has("all");
   if (
     kind === "recover" || kind === "prune"
@@ -245,6 +248,13 @@ function parse(args: string[]): {
     case "init":
       command = { kind, base: str("base"), skipSkill: flags.has("skip-skill") };
       break;
+    case "stats": {
+      const days = str("days");
+      if (days !== undefined && !/^[1-9]\d{0,4}$/.test(days))
+        throw new LanesError("USAGE", "--days takes a whole number of days");
+      command = { kind, ...(days === undefined ? {} : { days: Number(days) }) };
+      break;
+    }
     case "doctor":
     case "status":
       command = { kind };

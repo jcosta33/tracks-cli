@@ -6,6 +6,7 @@ import {
   mkdtemp,
   realpath,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -77,8 +78,20 @@ export class Git {
     readonly commonDir: string,
     readonly signal?: AbortSignal,
   ) {}
-  run(args: readonly string[], cwd = this.root, env?: Record<string, string>) {
-    return command(args, cwd, this.signal, env, this.withoutTokens);
+  async run(args: readonly string[], cwd = this.root, env?: Record<string, string>) {
+    // Many worktrees share one repository, and Git gives up at once on a file another command
+    // holds. These commands change nothing before they have it, so they can wait a moment.
+    for (let wait = 50; ; wait *= 2) {
+      const result = await command(args, cwd, this.signal, env, this.withoutTokens);
+      if (
+        !result.code ||
+        wait > 1600 ||
+        !["config", "update-ref", "fetch"].includes(args[0]!) ||
+        !/(\.lock'?: File exists|could not lock config file)/.test(result.err)
+      )
+        return result;
+      await new Promise((done) => setTimeout(done, wait));
+    }
   }
   async exec(
     args: readonly string[],
@@ -93,6 +106,33 @@ export class Git {
         { exitCode: r.code },
       );
     return r.out.toString("utf8").trim();
+  }
+  // What slows down or blocks every worktree of this repository.
+  async health(): Promise<string[]> {
+    const found: string[] = [];
+    for (const name of ["config.lock", "packed-refs.lock", "index.lock", "shallow.lock"]) {
+      const age = await stat(join(this.commonDir, name)).then(
+        (s) => Date.now() - s.mtimeMs,
+        () => 0,
+      );
+      if (age > 600_000)
+        found.push(
+          `${name} is ${Math.round(age / 60_000)} minutes old; if no Git command runs, a crashed one left it in ${this.commonDir}`,
+        );
+    }
+    if (existsSync(join(this.commonDir, "gc.log")))
+      found.push("Git's own maintenance failed; read gc.log in the Git directory");
+    const objects = await this.exec(["count-objects", "-v"]);
+    const count = (key: string) =>
+      Number(new RegExp(`^${key}: (\\d+)$`, "m").exec(objects)?.[1] ?? 0);
+    if (count("count") > 20_000 || count("packs") > 100)
+      found.push(
+        `The object store holds ${count("count")} loose objects and ${count("packs")} packs, which slows every command; run git gc`,
+      );
+    const gone = (await this.worktrees()).filter((w) => w.prunable).length;
+    if (gone)
+      found.push(`Git lists ${gone} worktrees whose folder is gone; see git worktree prune --dry-run`);
+    return found;
   }
   // Runs one network command that carries a secret. The repository's configuration is writable by
   // the work in it and could send the secret elsewhere through a proxy, a rewritten address or a

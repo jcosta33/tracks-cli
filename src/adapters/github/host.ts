@@ -916,6 +916,9 @@ export class GitHub implements Host {
             ? { reason: String(conclusion) }
             : {}),
           ...(r.app == null ? {} : { app: string(object(r.app).slug) }),
+          ...(status !== "completed" && typeof r.started_at === "string"
+            ? { since: r.started_at }
+            : {}),
         };
       }),
       ...statuses.map((raw) => {

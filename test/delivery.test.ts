@@ -24,6 +24,7 @@ test("delivery policy is strict", () => {
     requireReport: false,
     receipt: false,
     pullRequestMessage: false,
+    keepRunningChecks: false,
     closeIssue: false,
   });
   for (const bad of ["requireReport=true", "closeIssue=true", "receipt=1", 'checksFrom=""', "other=true"])
@@ -150,3 +151,31 @@ test("an interruption while closing the issue is recovered", () =>
       issue: { id: "12", closed: true },
     });
   }, { issue: "12" }), 60000);
+
+for (const keep of [false, true])
+  test(`a push over running checks is ${keep ? "refused" : "reported"}`, () =>
+    scenario(
+      "squash",
+      `[delivery]\nkeepRunningChecks=${keep}\n`,
+      async ({ host, as, commit, path, git, bare }) => {
+        const before = git(path, "rev-parse", "HEAD");
+        const head = await commit(path, "more.txt");
+        host.checks = [
+          { name: "Gate", conclusion: "", since: "2026-12-22T01:00:00Z" },
+          { name: "Lint", conclusion: "success" },
+        ];
+        const publish = as({ kind: "publish", id });
+        if (keep) await expect(publish).rejects.toThrow("Checks still run on");
+        else
+          expect((await publish).replaced).toMatchObject({
+            head: before,
+            checks: [{ name: "Gate", since: "2026-12-22T01:00:00Z" }],
+          });
+        expect(git(bare, "rev-parse", "lanes/feature")).toBe(keep ? before : head);
+        const stats = await as({ kind: "stats" });
+        expect(stats.pushesOverRunningChecks).toBe(keep ? 0 : 1);
+        expect(stats.refusals).toEqual(keep ? { "publish: CHECKS_RUNNING": 1 } : {});
+        host.checks = [];
+        expect(await as({ kind: "publish", id })).not.toHaveProperty("replaced");
+      },
+    ), 120000);

@@ -13,7 +13,7 @@ type Host = {
   title: string;
   body: string;
   comments: { user: { login: string }; body: string }[];
-  checks: { name: string; app?: string; conclusion: string }[];
+  checks: { name: string; app?: string; conclusion: string; since?: string }[];
   // The issue the track may name, and whether GitHub lets anyone close it.
   issue: { state: string; locked: boolean };
   // Runs while the issue is being read.
@@ -252,8 +252,9 @@ export async function scenario(
           check_runs: host.checks.map((c) => ({
             name: c.name,
             head_sha: head,
-            status: "completed",
-            conclusion: c.conclusion,
+            status: c.conclusion ? "completed" : "in_progress",
+            conclusion: c.conclusion || null,
+            started_at: c.since,
             app: c.app ? { slug: c.app } : null,
           })),
         });

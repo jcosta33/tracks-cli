@@ -54,6 +54,8 @@ export type HostedCheck = {
   reason?: string;
   // The program that reported it, where the service vouches for that.
   app?: string;
+  // When it started, where the service says so.
+  since?: string;
 };
 export type HostedComment = { author?: string; body: string };
 export type MergeStrategy = "merge" | "squash" | "rebase";
