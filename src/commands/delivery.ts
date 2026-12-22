@@ -13,6 +13,7 @@ import {
 import {
   type Context,
   laneFor,
+  obtain,
   assertOwner,
   assertCheckout,
   assertCurrent,
@@ -953,7 +954,10 @@ export async function recordMerged(ctx: Context, id: string, asked = true) {
   const head = existsSync(lane.path)
     ? await assertCheckout(ctx, lane, true)
     : await ctx.git.resolve(`refs/heads/${lane.branch}`);
-  if (head !== p.head)
+  if (
+    head !== p.head &&
+    !((await obtain(ctx, p.head)) && (await ctx.git.isAncestor(head, p.head)))
+  )
     fail(
       `Pull request ${p.number} was merged at ${p.head}, but this track is at ${head}; move the other commits to a new track`,
     );
@@ -973,10 +977,23 @@ export async function recordMerged(ctx: Context, id: string, asked = true) {
   if (ctx.options.dryRun) return { dryRun: true, ...result };
   const finished = await finishIssue(ctx, lane);
   lane.phase = "merged";
-  lane.merged = { head, result: p.mergeSha };
+  const onto = await landedOnto(ctx, p.mergeSha, p.head);
+  lane.merged = { head, result: p.mergeSha, ...(onto ? { onto } : {}) };
   delete lane.hold;
   ctx.save(id);
   return { ...result, ...finished };
+}
+// The base commit under the result: as many commits back as a rebase made, or the one before.
+async function landedOnto(ctx: Context, result: string, head: string) {
+  const tree = await ctx.git.exec(["rev-parse", `${result}^{tree}`]);
+  const count = await ctx.git.exec(["rev-list", "--count", "--no-merges", `${result}^..${head}`]);
+  for (const back of new Set([Number(count), 1])) {
+    const found = await ctx.git.run(["rev-parse", "--verify", "--quiet", `${result}~${back}`]);
+    const onto = found.out.toString("utf8").trim();
+    if (found.code === 0 && back && (await mergedTree(ctx, onto, head)) === tree)
+      return onto;
+  }
+  return undefined;
 }
 const activeTarget = (ctx: Context, lane: Lane) =>
   lane.parent && ctx.state.lanes[lane.parent]?.phase === "active"

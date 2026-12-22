@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../src/core";
 
-type Method = "merge" | "squash";
+type Method = "merge" | "squash" | "rebase";
 type Host = {
   extra: boolean;
   interrupt: boolean;
@@ -24,6 +24,10 @@ type Host = {
   findings: { id: string; path: string; line: number; text: string }[];
   // Closing the pull request goes through, but its answer is lost.
   loseClose: boolean;
+  // Comments are refused.
+  loseComment: boolean;
+  // Somebody closes the pull request.
+  close: () => void;
   // Pull requests other than the track's, by number.
   others: Record<number, object>;
   // Numbers of open pull requests that use the branch.
@@ -92,6 +96,10 @@ export async function scenario(
     issue: { state: "open", locked: false },
     findings: [],
     loseClose: false,
+    loseComment: false,
+    close: () => {
+      state.closed = true;
+    },
     others: {},
     using: [],
   };
@@ -123,6 +131,21 @@ export async function scenario(
   const land = () => {
     let tree = git(bare, "merge-tree", "--write-tree", "main", head);
     if (host.extra) tree = git(bare, "rev-parse", "main^{tree}");
+    if (strategy === "rebase") {
+      state.merged = tip("main");
+      for (const commit of git(bare, "rev-list", "--reverse", `main..${head}`).split("\n"))
+        state.merged = git(
+          bare,
+          "commit-tree",
+          git(bare, "merge-tree", "--write-tree", state.merged, commit),
+          "-p",
+          state.merged,
+          "-m",
+          "rebased",
+        );
+      git(bare, "update-ref", "refs/heads/main", state.merged);
+      return;
+    }
     const parents = strategy === "merge" ? ["-p", "main", "-p", head] : ["-p", "main"];
     state.merged = git(bare, "commit-tree", tree, ...parents, "-m", "landed");
     git(bare, "update-ref", "refs/heads/main", state.merged);
@@ -236,6 +259,7 @@ export async function scenario(
         });
       if (call === "GET /issues/1/comments") return Response.json(host.comments);
       if (call === "POST /issues/1/comments") {
+        if (host.loseComment) return Response.json({}, { status: 502 });
         host.comments.push({ user: { login: user }, body: input.body });
         host.onComment?.();
         return Response.json({ body: input.body });

@@ -10,6 +10,7 @@ import {
   assertRemote,
   begin,
   complete,
+  ensureCommit,
   laneFor,
   obtain,
   remoteGit,
@@ -195,11 +196,40 @@ export async function recoverRetirement(ctx: Context, pending: Pending) {
       };
     }
   }
+  if (n !== undefined) {
+    // The comment holds what happens to the findings, so it has to be there.
+    const actor = (await ctx.host!.authenticatedActor()).toLowerCase();
+    const said = (await ctx.host!.comments(n)).some(
+      (c) =>
+        c.author?.toLowerCase() === actor &&
+        c.body.trimEnd().split(/\r?\n/).at(-1)!.startsWith(mark),
+    );
+    if (!said) {
+      if (!ctx.options.dryRun) complete(ctx, lane);
+      return {
+        action: "recover",
+        kind: pending.kind,
+        id: lane.id,
+        disposition: "untouched",
+        note: "The pull request is closed, but its comment is missing; run tracks retire again",
+      };
+    }
+  }
   if (!ctx.options.dryRun) finishRetirement(ctx, lane);
   return { action: "recover", kind: pending.kind, id: lane.id, disposition: "completed" };
 }
 
 type Outcome = { id: string; branch: string; local: string; remote?: string };
+// The end of the base as the remote has it, or as it is here without one.
+async function baseTip(ctx: Context): Promise<string> {
+  if (!ctx.host) return ctx.git.resolve(`refs/heads/${ctx.config.base}`);
+  const remote = await assertRemote(ctx, true);
+  const url = await ctx.git.exec(["remote", "get-url", "--push", remote]);
+  const tip = await remoteTip(ctx, url, ctx.config.base, ctx.git.root);
+  if (!tip) return fail("The base is gone from the remote");
+  await ensureCommit(ctx, url, tip);
+  return tip;
+}
 // Deletes the branches of merged tracks whose folder is gone, here and on the remote. Each
 // deletion names the commit it expects, so a branch that moved is left alone.
 export async function prune(ctx: Context, id?: string) {
@@ -207,6 +237,7 @@ export async function prune(ctx: Context, id?: string) {
   const outcomes: Outcome[] = [];
   const { dryRun } = ctx.options;
   const used = new Set((await ctx.git.worktrees()).map((w) => w.branch));
+  let tip: string | undefined;
   for (const lane of lanes) {
     const { merged, branch } = lane;
     try {
@@ -221,6 +252,11 @@ export async function prune(ctx: Context, id?: string) {
     const expected = merged!.head;
     const ref = `refs/heads/${branch}`;
     const outcome: Outcome = { id: lane.id, branch, local: "absent" };
+    tip ??= await baseTip(ctx);
+    if (!(await ctx.git.isAncestor(merged!.result, tip))) {
+      outcomes.push({ ...outcome, local: "kept: the base no longer has the merge" });
+      continue;
+    }
     const local = await ctx.git.run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
     if (local.code === 0) {
       if (used.has(ref)) outcome.local = "kept: checked out";
@@ -231,7 +267,13 @@ export async function prune(ctx: Context, id?: string) {
         outcome.local = "deleted";
       }
     }
-    if (lane.publication) outcome.remote = await pruneRemote(ctx, lane, expected);
+    if (lane.publication)
+      try {
+        outcome.remote = await pruneRemote(ctx, lane, expected);
+      } catch (error) {
+        if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
+        outcome.remote = `kept: ${error.message}`;
+      }
     if (id !== undefined || outcome.local !== "absent" || (outcome.remote ?? "absent") !== "absent")
       outcomes.push(outcome);
   }

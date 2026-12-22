@@ -346,8 +346,24 @@ export async function sync(ctx: Context, id: string) {
   complete(ctx, lane);
   return { ...result, head };
 }
-// Ignored files that look like credentials. Git deletes them with the folder and says nothing.
-async function ignoredSecrets(ctx: Context, lane: Lane): Promise<string[]> {
+const secret =
+  /(^|\/)([^/]*\.env(\.[^/]*)?|\.dev\.vars|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|secrets\.[^/]+|[^/]+\.(pem|key|p12|pfx|tfvars))$/i;
+// Folders that tools fill and can fill again.
+const generated = [
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "coverage",
+  "__pycache__",
+  ".cache",
+  ".turbo",
+  ".next",
+  ".vite",
+];
+// Ignored files that go with the folder, apart from generated ones. Git says nothing about them.
+async function ignoredFiles(ctx: Context, lane: Lane): Promise<string[]> {
   const ignored = await ctx.git.exec(
     [
       "ls-files",
@@ -357,15 +373,16 @@ async function ignoredSecrets(ctx: Context, lane: Lane): Promise<string[]> {
       "--exclude-standard",
       "--",
       ".",
-      ":(exclude,glob)**/node_modules/**",
+      ...[...generated, ...ctx.config.disposable].map(
+        (name) => `:(exclude,glob)**/${name}/**`,
+      ),
     ],
     lane.path,
   );
+  const names = new Set([...ctx.config.disposable, ".DS_Store"]);
   return ignored
     .split("\0")
-    .filter((file) =>
-      /(^|\/)(\.env[^/]*|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(pem|key|p12|pfx))$/i.test(file),
-    );
+    .filter((file) => file && !names.has(file.split("/").at(-1)!));
 }
 export async function cleanup(
   ctx: Context,
@@ -384,10 +401,29 @@ export async function cleanup(
   const head = present
     ? await assertCheckout(ctx, lane, true)
     : await ctx.git.resolve(`refs/heads/${lane.branch}`);
-  if (head !== ended.head) fail("Checkout differs from merged source");
-  const secrets = present ? await ignoredSecrets(ctx, lane) : [];
-  if (secrets.length && options.unattended)
-    fail(`Left for a person, because it would delete ${secrets.join(", ")}`);
+  // The branch stays, so later commits on a retired track are as safe as the earlier ones.
+  const grown =
+    lane.phase === "retired" && (await ctx.git.isAncestor(ended.head, head));
+  if (head !== ended.head && !grown)
+    fail("Checkout differs from merged source");
+  const listed = (await ctx.git.worktrees()).find(
+    (w) => resolve(w.path) === resolve(lane.path),
+  );
+  if (listed?.locked) fail("The checkout is locked with git worktree lock");
+  if (
+    !present &&
+    listed &&
+    (listed.branch !== `refs/heads/${lane.branch}` || listed.head !== head)
+  )
+    fail(
+      `The folder is gone, but Git still lists it at ${listed.head}, which is not the end of ${lane.branch}; save that commit, then run git worktree prune`,
+    );
+  const ignored = present ? await ignoredFiles(ctx, lane) : [];
+  if (ignored.length && options.unattended)
+    fail(
+      `Left for a person, because it holds ignored files: ${ignored.slice(0, 5).join(", ")}${ignored.length > 5 ? ` and ${ignored.length - 5} more` : ""}`,
+    );
+  const secrets = ignored.filter((file) => secret.test(file));
   const result = {
     action: "cleanup",
     id,
@@ -396,11 +432,9 @@ export async function cleanup(
     ...(secrets.length ? { ignoredSecrets: secrets } : {}),
   };
   if (ctx.options.dryRun) return { ...result, dryRun: true };
+  if (grown) lane.retired = { ...lane.retired!, head };
   begin(ctx, { kind: "cleanup", laneId: id, before: head });
-  if (
-    present ||
-    (await ctx.git.worktrees()).some((w) => resolve(w.path) === resolve(lane.path))
-  )
+  if (listed)
     await ctx.git.exec(["worktree", "remove", lane.path]);
   if (
     (await ctx.git.worktrees()).some(

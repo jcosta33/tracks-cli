@@ -23,6 +23,8 @@ export type Config = {
   requireCurrentBase: boolean;
   strategy: "ff-only" | "merge" | "squash" | "rebase";
   cleanup: boolean;
+  // Names of ignored files and folders that an unattended cleanup may delete.
+  disposable: string[];
   // Which protection of the base counts. Reading classic protection needs administration access.
   protectedBy: "any" | "rulesets";
   // Who the commits of every track are made as.
@@ -108,6 +110,7 @@ const keys = new Set([
   "requireCurrentBase",
   "strategy",
   "cleanup",
+  "disposable",
   "protectedBy",
   "commit",
   "tracker",
@@ -521,6 +524,9 @@ export function parseConfig(text: string, root: string): Config {
     data.tracker === undefined
   )
     bad("Taking labels or a milestone from the issue needs a [tracker]");
+  const disposable = list("disposable");
+  if (!disposable.every((name) => /^[\w.@-]+$/.test(name) && !/^\.+$/.test(name)))
+    bad("disposable takes names of files or folders, without paths or patterns");
   const delivery = parseDelivery(data.delivery ?? {});
   if (provider === "local" && Object.values(delivery).some(Boolean))
     bad("delivery needs a provider that has pull requests");
@@ -559,6 +565,7 @@ export function parseConfig(text: string, root: string): Config {
     requireCurrentBase,
     strategy: strategy as Config["strategy"],
     cleanup: bool("cleanup", true),
+    disposable,
     protectedBy,
     checks: parseChecks(data.checks),
     review,

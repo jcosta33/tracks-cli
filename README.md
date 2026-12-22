@@ -213,6 +213,7 @@ requirePublication = false
 requireCurrentBase = true
 strategy = "ff-only"
 cleanup = true
+disposable = []
 ```
 
 ### Names
@@ -350,16 +351,18 @@ closes it. A failure to close it appears in the result and never undoes a merge.
   ignored files that look like credentials as `ignoredSecrets`, because Git deletes them too. Preview
   with `--dry-run`.
 - `tracks cleanup --all` records merges made on GitHub and cleans up every finished track. It leaves a
-  track alone and gives the reason when it holds other commits, uncommitted files or ignored
-  credentials. That makes it safe to schedule, for example with cron:
+  track alone and gives the reason when it holds other commits, uncommitted files, or ignored files
+  outside folders that tools generate, such as `node_modules` and `dist`. Add names to `disposable` in
+  the policy to let those go too. That makes it safe to schedule, for example with cron:
 
   ```sh
   0 * * * * cd /path/to/repository && tracks cleanup --all --json >> ~/tracks-cleanup.log 2>&1
   ```
 
 - `tracks prune [ID]` deletes the branches of merged tracks that were cleaned up, here and on the
-  remote. A branch that moved, is checked out, or has an open pull request from it or into it stays.
-  Branches of retired tracks always stay.
+  remote. A branch that moved, is checked out here, or whose merge is gone from the base stays. The
+  remote branch also stays while a pull request from it or into it is open. Branches of retired tracks
+  always stay.
 
 ### Stacks
 

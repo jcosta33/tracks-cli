@@ -149,7 +149,13 @@ export class Git {
     throw new LanesError("GIT_FAILED", "Could not compare revisions");
   }
   async worktrees(): Promise<
-    Array<{ path: string; branch?: string; head?: string; prunable: boolean }>
+    Array<{
+      path: string;
+      branch?: string;
+      head?: string;
+      prunable: boolean;
+      locked: boolean;
+    }>
   > {
     const r = await this.run(["worktree", "list", "--porcelain", "-z"]);
     if (r.code) throw new LanesError("GIT_FAILED", "Could not list worktrees");
@@ -158,6 +164,7 @@ export class Git {
       branch?: string;
       head?: string;
       prunable: boolean;
+      locked: boolean;
     }> = [];
     let current: (typeof entries)[number] | undefined;
     for (const field of r.out.toString("utf8").split("\0")) {
@@ -172,10 +179,11 @@ export class Git {
       const value = rest.join(" ");
       if (key === "worktree") {
         if (current) entries.push(current);
-        current = { path: value, prunable: false };
+        current = { path: value, prunable: false, locked: false };
       } else if (current && key === "HEAD") current.head = value;
       else if (current && key === "branch") current.branch = value;
       else if (current && key === "prunable") current.prunable = true;
+      else if (current && key === "locked") current.locked = true;
     }
     if (current) entries.push(current);
     return entries;
