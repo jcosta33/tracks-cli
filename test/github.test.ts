@@ -23,6 +23,20 @@ describe('GitHub adapter', () => {
     expect(() => new GitHub('acme/repo', { apiUrl: 'https://evil.example/' })).toThrow();
     expect(() => new GitHub('acme/repo', { apiUrl: 'http://localhost.evil.example/' })).toThrow();
   });
+  test('a connection that goes silent ends the request, before or inside the answer', async () => {
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      fetch: req => new URL(req.url).pathname === '/user'
+        ? new Promise<Response>(() => {})
+        : new Response(new ReadableStream({ start: c => c.enqueue(new TextEncoder().encode('{"a":')) })),
+    });
+    try {
+      const silent = (signal?: AbortSignal) => new GitHub('acme/repo', { apiUrl: `http://127.0.0.1:${server.port}/`, token: 'secret', timeoutMs: 200, signal });
+      for (const path of ['user', 'half'])
+        await expect(silent().request(path)).rejects.toMatchObject({ code: 'github_transport', message: 'GitHub did not answer within 0.2 seconds' });
+      await expect(silent(AbortSignal.timeout(50)).request('user')).rejects.toMatchObject({ code: 'CANCELLED' });
+    } finally { server.stop(true); }
+  });
   test('creates a draft and confirms identity', async () => {
     let body: unknown;
     const gh = client((url, init) => {

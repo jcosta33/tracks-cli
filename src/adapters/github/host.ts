@@ -152,6 +152,7 @@ export class GitHub implements Host {
   private readonly owner: string;
   private readonly signal?: AbortSignal;
   private readonly fetcher: typeof fetch;
+  private readonly timeoutMs: number;
   private readonly token?: string;
   private readonly credential?: Credential;
   private readonly rulesetsOnly: boolean;
@@ -160,6 +161,7 @@ export class GitHub implements Host {
     opts: {
       signal?: AbortSignal;
       fetcher?: typeof fetch;
+      timeoutMs?: number;
       apiUrl?: string;
       token?: string;
       // Acts as this account instead of the token from the environment.
@@ -211,6 +213,7 @@ export class GitHub implements Host {
     this.simulated = loopback;
     this.signal = opts.signal;
     this.fetcher = opts.fetcher ?? fetch;
+    this.timeoutMs = opts.timeoutMs ?? 60000;
     this.rulesetsOnly = !!opts.rulesetsOnly;
     if (opts.as) {
       const { identity, role, simulated, work } = opts.as;
@@ -274,6 +277,15 @@ export class GitHub implements Host {
       "X-GitHub-Api-Version": "2022-11-28",
     };
     if (body !== undefined) headers["Content-Type"] = "application/json";
+    // Without a limit, a connection that goes silent would hold the command forever.
+    const silent = AbortSignal.timeout(this.timeoutMs);
+    const unanswered = () => {
+      if (silent.aborted)
+        throw new LanesError(
+          "github_transport",
+          `GitHub did not answer within ${this.timeoutMs / 1000} seconds`,
+        );
+    };
     let response: Response;
     try {
       response = await this.fetcher(new URL(path, this.api), {
@@ -281,10 +293,11 @@ export class GitHub implements Host {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: "error",
-        signal: this.signal,
+        signal: this.signal ? AbortSignal.any([this.signal, silent]) : silent,
       });
     } catch {
       checkCancelled(this.signal);
+      unanswered();
       throw new LanesError("github_transport", "GitHub request failed");
     }
     if (!response.ok)
@@ -299,6 +312,8 @@ export class GitHub implements Host {
     try {
       return await response.json();
     } catch {
+      checkCancelled(this.signal);
+      unanswered();
       throw new LanesError("github_response", "Malformed GitHub response");
     }
   }
