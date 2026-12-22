@@ -153,10 +153,12 @@ test("many tracks open at once while something else holds Git's configuration", 
     try {
       const { discoverGit } = await import("../src/platform/git");
       const git = await discoverGit(join(common, ".."));
-      await Promise.all([
+      // All of them end before the folder is removed, so a failure shows its own cause.
+      const ended = await Promise.allSettled([
         git.exec(["config", "--local", "test.key", "value"]),
         ...ids.map((id) => as({ kind: "open", id })),
       ]);
+      expect(ended.flatMap((x) => (x.status === "rejected" ? [x.reason] : []))).toEqual([]);
       expect(await git.exec(["config", "test.key"])).toBe("value");
     } finally {
       clearTimeout(release);
