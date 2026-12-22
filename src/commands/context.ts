@@ -138,6 +138,25 @@ export async function remoteGit(
     ? ctx.git.isolated(args(access.url), access.env)
     : ctx.git.exec(args(url), cwd);
 }
+export async function remoteTip(
+  ctx: Context,
+  url: string,
+  branch: string,
+  cwd: string,
+): Promise<string | null> {
+  const ref = `refs/heads/${branch.replace(/^refs\/heads\//, "")}`;
+  const observed = await remoteGit(
+    ctx,
+    url,
+    (from) => ["ls-remote", "--heads", "--", from, ref],
+    cwd,
+  );
+  if (!observed) return null;
+  const match = /^([a-f0-9]{40}(?:[a-f0-9]{24})?)\t(.+)$/.exec(observed);
+  if (!match || match[2] !== ref)
+    return fail("Remote branch result is ambiguous");
+  return match[1]!;
+}
 export async function ensureCommit(ctx: Context, url: string, sha: string) {
   if ((await ctx.git.run(["cat-file", "-e", `${sha}^{commit}`])).code !== 0)
     await remoteGit(ctx, url, (from) => [

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { actorFor } from "../platform/config";
 import type { Finding, HostedReview, MergeStrategy, Pull, PullText } from "../ports/host";
 import { LanesError } from "../runtime";
@@ -20,6 +21,7 @@ import {
   assertRemote,
   ensureCommit,
   remoteGit,
+  remoteTip,
 } from "./context";
 import { runChecks, verification } from "./checks";
 import { trackDetails } from "./naming";
@@ -57,25 +59,6 @@ const scopeDigest = (ctx: Context) =>
   );
 const pushDigest = (ctx: Context, remote: string, url: string) =>
   hash(JSON.stringify(["lanes-push/v1", scopeDigest(ctx), remote, url]));
-async function remoteTip(
-  ctx: Context,
-  url: string,
-  lane: Lane,
-  branch = lane.branch,
-): Promise<string | null> {
-  const ref = `refs/heads/${branch.replace(/^refs\/heads\//, "")}`;
-  const observed = await remoteGit(
-    ctx,
-    url,
-    (from) => ["ls-remote", "--heads", "--", from, ref],
-    lane.path,
-  );
-  if (!observed) return null;
-  const match = /^([a-f0-9]{40}(?:[a-f0-9]{24})?)\t(.+)$/.exec(observed);
-  if (!match || match[2] !== ref)
-    return fail("Remote branch result is ambiguous");
-  return match[1]!;
-}
 // The tree of head merged into base, or undefined when they conflict.
 async function mergedTree(
   ctx: Context,
@@ -137,7 +120,7 @@ export async function verifyHostedResult(
       "Hosted merge result does not match reviewed base and head",
     );
   };
-  const tip = await remoteTip(ctx, url, lane, lane.target.ref);
+  const tip = await remoteTip(ctx, url, lane.target.ref, lane.path);
   if (!tip) return reject();
   await ensureCommit(ctx, url, tip);
   if (!(await ctx.git.isAncestor(result, tip))) return reject();
@@ -441,7 +424,7 @@ export async function publish(
       fail("Remote base has advanced");
   }
   const pushUrl = await ctx.git.exec(["remote", "get-url", "--push", remote]);
-  const priorTip = await remoteTip(ctx, pushUrl, lane);
+  const priorTip = await remoteTip(ctx, pushUrl, lane.branch, lane.path);
   const revision = { base: target.sha, head };
   if (given.model !== undefined) {
     const { model } = trackDetails(ctx.config, { ...lane, model: given.model });
@@ -476,7 +459,7 @@ export async function publish(
     (to) => ["push", "--", to, `${head}:refs/heads/${lane.branch}`],
     lane.path,
   );
-  if ((await remoteTip(ctx, pushUrl, lane)) !== head)
+  if ((await remoteTip(ctx, pushUrl, lane.branch, lane.path)) !== head)
     fail("Published branch could not be verified");
   let publication: Lane["publication"] = { head, base: target.sha };
   if (ctx.host) {
@@ -947,14 +930,75 @@ async function prepareMerge(ctx: Context, lane: Lane, report?: Assessment) {
   return { ev, reviews, checked, p, text, message, localRef, hostedPushDigest, preflight };
 }
 
+// Somebody merged the pull request on the host itself. That is a fact to record, not a merge to
+// judge, so this checks only that exactly this track landed.
+export async function recordMerged(ctx: Context, id: string, asked = true) {
+  const lane = laneFor(ctx, id);
+  if (!ctx.host || lane.phase !== "active" || !lane.publication?.number)
+    return undefined;
+  let p: Pull;
+  try {
+    p = await ctx.host.pull(lane.publication.number);
+  } catch (error) {
+    if (asked) throw error;
+    // The caller has a better error than this one.
+    return undefined;
+  }
+  if (!p.merged || !p.mergeSha) return undefined;
+  await assertOwner(ctx, lane);
+  if (p.branch !== lane.branch || !eq(p.headRepository, ctx.config.repository!))
+    fail("Pull request identity does not match");
+  if (activeTarget(ctx, lane) !== p.base)
+    fail(`Pull request ${p.number} was merged into ${p.base}, not into the base of this track`);
+  const head = existsSync(lane.path)
+    ? await assertCheckout(ctx, lane, true)
+    : await ctx.git.resolve(`refs/heads/${lane.branch}`);
+  if (head !== p.head)
+    fail(
+      `Pull request ${p.number} was merged at ${p.head}, but this track is at ${head}; move the other commits to a new track`,
+    );
+  const remote = await assertRemote(ctx, true);
+  const url = await ctx.git.exec(["remote", "get-url", "--push", remote]);
+  const tip = await remoteTip(ctx, url, p.base, ctx.git.root);
+  if (!tip) return fail("The base is gone from the remote");
+  await ensureCommit(ctx, url, tip);
+  await ensureCommit(ctx, url, p.mergeSha);
+  if (!(await ctx.git.isAncestor(p.mergeSha, tip)))
+    fail("The base does not contain the merge that the host reports");
+  const result = {
+    head,
+    result: p.mergeSha,
+    note: `Pull request ${p.number} was already merged on the host. Tracks did not check its reviews or checks`,
+  };
+  if (ctx.options.dryRun) return { dryRun: true, ...result };
+  const finished = await finishIssue(ctx, lane);
+  lane.phase = "merged";
+  lane.merged = { head, result: p.mergeSha };
+  delete lane.hold;
+  ctx.save(id);
+  return { ...result, ...finished };
+}
+const activeTarget = (ctx: Context, lane: Lane) =>
+  lane.parent && ctx.state.lanes[lane.parent]?.phase === "active"
+    ? undefined
+    : ctx.config.base;
+
 export async function merge(
   ctx: Context,
   id: string,
   input: { report?: string } = {},
 ) {
   const lane = laneFor(ctx, id);
+  let prepared: Awaited<ReturnType<typeof prepareMerge>>;
+  try {
+    prepared = await prepareMerge(ctx, lane);
+  } catch (error) {
+    const recorded = await recordMerged(ctx, id, false);
+    if (recorded) return recorded;
+    throw error;
+  }
   const { ev, reviews, checked, p, text, message, localRef, hostedPushDigest, preflight } =
-    await prepareMerge(ctx, lane);
+    prepared;
   if (!reviews || !checked) return fail("Merge assessment incomplete");
   const { delivery } = ctx.config;
   if (input.report !== undefined && !delivery.receipt)
@@ -1082,7 +1126,7 @@ export async function recoverDelivery(ctx: Context, pending: Pending) {
       return fail(
         "Publication destination changed or journal lacks destination identity",
       );
-    const observed = await remoteTip(ctx, pushUrl, lane);
+    const observed = await remoteTip(ctx, pushUrl, lane.branch, lane.path);
     if (observed !== pending.before) {
       if (observed === pending.priorTip) {
         complete(ctx, lane);

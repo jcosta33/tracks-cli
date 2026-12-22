@@ -400,6 +400,26 @@ export class GitHub implements Host {
       throw new LanesError("github_response", "GitHub pull identity mismatch");
     return p;
   }
+  async openPullsOn(branch: string): Promise<number[]> {
+    const found = new Set<number>();
+    for (const query of [
+      `head=${enc(`${this.owner}:${branch}`)}`,
+      `base=${enc(branch)}`,
+    ])
+      for (const entry of await this.pages(
+        `${this.root}/pulls?state=open&${query}`,
+      ))
+        found.add(number(object(entry).number));
+    return [...found];
+  }
+  async close(n: number): Promise<void> {
+    await this.request(`${this.root}/pulls/${number(n)}`, "PATCH", {
+      state: "closed",
+    });
+    const closed = await this.pull(n);
+    if (closed.state !== "closed" || closed.merged)
+      throw new LanesError("github_identity", "The pull request could not be closed");
+  }
   async publish(input: {
     branch: string;
     base: string;

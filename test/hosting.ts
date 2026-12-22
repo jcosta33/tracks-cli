@@ -18,6 +18,16 @@ type Host = {
   issue: { state: string; locked: boolean };
   // Runs while the issue is being read.
   onIssue?: () => void;
+  // Runs once a comment has arrived.
+  onComment?: () => void;
+  // Open review threads, as path and text.
+  findings: { id: string; path: string; line: number; text: string }[];
+  // Closing the pull request goes through, but its answer is lost.
+  loseClose: boolean;
+  // Pull requests other than the track's, by number.
+  others: Record<number, object>;
+  // Numbers of open pull requests that use the branch.
+  using: number[];
   // The commit message the merge asked for.
   message?: { title: string; body: string };
 };
@@ -36,6 +46,10 @@ export async function scenario(
     show: (file: string) => string;
     // Drops the newest base commit on the host only.
     rewindBase: () => void;
+    // Somebody merges the pull request on the host, without Tracks.
+    landByHand: () => void;
+    // Pushes to a branch there, from a checkout Tracks does not know.
+    bare: string;
     as: (command: Parameters<typeof run>[0], actor?: string, dryRun?: boolean, signal?: AbortSignal) => Promise<any>;
   }) => Promise<void>,
   details: { issue?: string } = {},
@@ -76,17 +90,26 @@ export async function scenario(
     comments: [],
     checks: [],
     issue: { state: "open", locked: false },
+    findings: [],
+    loseClose: false,
+    others: {},
+    using: [],
   };
   let user = "owner";
-  const state = { opened: false, draft: true, merged: "" };
+  const state = { opened: false, draft: true, merged: "", closed: false };
   const reviews: unknown[] = [];
   const tip = (branch: string) => git(bare, "rev-parse", `refs/heads/${branch}`);
   let head = "";
+  // The host remembers the head of a pull request whose branch is gone.
+  const headOf = () => {
+    if (git(bare, "for-each-ref", "refs/heads/lanes/feature")) head = tip("lanes/feature");
+    return head;
+  };
   const pull = () => ({
     number: 1,
     node_id: "PR_1",
     html_url: "https://github.com/acme/repo/pull/1",
-    state: state.merged ? "closed" : "open",
+    state: state.merged || state.closed ? "closed" : "open",
     merged: !!state.merged,
     merge_commit_sha: state.merged || null,
     draft: state.draft,
@@ -94,7 +117,7 @@ export async function scenario(
     title: host.title,
     body: host.body,
     labels: [],
-    head: { ref: "lanes/feature", sha: (head = tip("lanes/feature")), repo: { full_name: "acme/repo" } },
+    head: { ref: "lanes/feature", sha: headOf(), repo: { full_name: "acme/repo" } },
     base: { ref: "main", sha: tip("main"), repo: { full_name: "acme/repo" } },
   });
   const land = () => {
@@ -112,6 +135,35 @@ export async function scenario(
       const call = `${req.method} ${path}`;
       const input: any = req.method === "GET" ? undefined : await req.json();
       if (call === "POST /graphql") {
+        if (input.query.includes("reviewThreads"))
+          return Response.json({
+            data: {
+              repository: {
+                pullRequest: {
+                  reviewThreads: {
+                    nodes: host.findings.map((f) => ({
+                      id: f.id,
+                      isResolved: false,
+                      path: f.path,
+                      line: f.line,
+                      diffSide: "RIGHT",
+                      comments: {
+                        nodes: [
+                          {
+                            body: f.text,
+                            originalCommit: { oid: head },
+                            author: { __typename: "User", login: "reviewer" },
+                          },
+                        ],
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                      },
+                    })),
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          });
         state.draft = false;
         return Response.json({
           data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } },
@@ -135,7 +187,26 @@ export async function scenario(
         ]);
       if (call === "GET /rulesets/7")
         return Response.json({ enforcement: "active", current_user_can_bypass: "never" });
-      if (call === "GET /pulls") return Response.json(state.opened ? [pull()] : []);
+      if (call === "GET /pulls") {
+        const open = state.opened && !state.merged && !state.closed;
+        return Response.json([
+          ...(open && !req.url.includes("base=") ? [pull()] : []),
+          ...host.using.map((number) => ({ number })),
+        ]);
+      }
+      if (call === "PATCH /pulls/1") {
+        expect(input).toEqual({ state: "closed" });
+        state.closed = true;
+        return host.loseClose ? Response.json({}, { status: 502 }) : Response.json(pull());
+      }
+      const other = /^GET \/pulls\/(\d+)$/.exec(call)?.[1];
+      if (other && host.others[Number(other)])
+        return Response.json({
+          ...pull(),
+          number: Number(other),
+          html_url: `https://github.com/acme/repo/pull/${other}`,
+          ...host.others[Number(other)],
+        });
       if (call === "POST /pulls") {
         state.opened = true;
         return Response.json(pull(), { status: 201 });
@@ -166,6 +237,7 @@ export async function scenario(
       if (call === "GET /issues/1/comments") return Response.json(host.comments);
       if (call === "POST /issues/1/comments") {
         host.comments.push({ user: { login: user }, body: input.body });
+        host.onComment?.();
         return Response.json({ body: input.body });
       }
       if (call === "GET /issues/12") {
@@ -228,6 +300,11 @@ export async function scenario(
       path,
       commit,
       as,
+      bare,
+      landByHand: () => {
+        headOf();
+        land();
+      },
       show: (file) => git(bare, "show", `main:${file}`),
       rewindBase: () => {
         git(bare, "update-ref", "refs/heads/main", "main^");

@@ -69,6 +69,8 @@ export function hostFor(
     reviews: async (n) => github().reviews(n),
     comments: async (n) => github().comments(n),
     comment: async (n, body) => github().comment(n, body),
+    close: async (n) => github().close(n),
+    openPullsOn: async (branch) => github().openPullsOn(branch),
     threads: async (n) => github().threads(n),
     reply: async (threadId, body) => github().reply(threadId, body),
     resolveThread: async (threadId) => github().resolveThread(threadId),

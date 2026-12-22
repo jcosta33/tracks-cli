@@ -4,7 +4,7 @@ import { LanesError } from "./runtime";
 const help = `tracks — manage changes in isolated Git worktrees
 
 Usage: tracks [global options] <command> [arguments] [options]
-Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, recover, cleanup
+Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready, review, findings, repair, confirm, hold, resume, checks, readiness, merge, retire, recover, cleanup, prune
   init [--base BRANCH] [--skip-skill]
   issue show|claim NUMBER
   issue release NUMBER --claim TOKEN
@@ -19,8 +19,11 @@ Commands: init, doctor, issue, status, open, claim, sync, verify, publish, ready
   repair ID --thread THREAD --summary TEXT [--commit SHA]
   confirm ID [--thread THREAD]
   hold ID --reason TEXT
-  sync|ready|findings|resume|checks|readiness|cleanup ID
+  sync|ready|findings|resume|checks|readiness ID
   merge ID [--report JSON|@FILE]
+  retire ID --reason TEXT [--by PULL_REQUEST] [--findings JSON|@FILE]
+  cleanup ID | cleanup --all
+  prune [ID]
   recover [ID]
 Global: --repo PATH  --actor ACTOR  --dry-run  --json  --non-interactive  --help  --version
 `;
@@ -61,8 +64,10 @@ function parse(args: string[]): {
     "commit",
     "reason",
     "report",
+    "by",
   ]);
   const booleans = new Set([
+    "all",
     "json",
     "dry-run",
     "non-interactive",
@@ -131,7 +136,9 @@ function parse(args: string[]): {
     readiness: [],
     checks: [],
     merge: ["report"],
-    cleanup: [],
+    retire: ["reason", "by", "findings"],
+    cleanup: ["all"],
+    prune: [],
   };
   if (flags.has("help") || flags.has("version")) {
     if (flags.has("help") && flags.has("version"))
@@ -172,9 +179,11 @@ function parse(args: string[]): {
       version: false,
     };
   }
-  const needsId = !["init", "doctor", "status", "recover"].includes(kind);
+  const needsId =
+    !["init", "doctor", "status", "recover", "prune"].includes(kind) &&
+    !flags.has("all");
   if (
-    kind === "recover"
+    kind === "recover" || kind === "prune"
       ? positional.length > 2
       : positional.length !== (needsId ? 2 : 1)
   )
@@ -265,6 +274,23 @@ function parse(args: string[]): {
     case "merge":
       command = { kind, id, report: str("report") };
       break;
+    case "retire": {
+      const by = str("by");
+      if (by !== undefined && !/^[1-9]\d{0,14}$/.test(by))
+        throw new LanesError("USAGE", "--by takes the number of a pull request");
+      command = {
+        kind,
+        id,
+        reason: str("reason"),
+        findings: str("findings"),
+        ...(by === undefined ? {} : { by: Number(by) }),
+      };
+      break;
+    }
+    case "cleanup":
+    case "prune":
+      command = { kind, ...(positional[1] ? { id: positional[1] } : {}) };
+      break;
     case "hold":
       command = { kind, id, reason: str("reason") };
       break;
@@ -274,7 +300,6 @@ function parse(args: string[]): {
     case "ready":
     case "readiness":
     case "checks":
-    case "cleanup":
       command = { kind, id };
       break;
     default:

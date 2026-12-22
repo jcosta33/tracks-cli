@@ -336,6 +336,31 @@ Tracks closes the issue only when the pull request has the line that closes it, 
 `--link relates` leaves it open. With [separate accounts](#accounts-and-trusted-policy) the operator
 closes it. A failure to close it appears in the result and never undoes a merge.
 
+### Ending tracks
+
+- `tracks retire ID --reason TEXT` ends a track that will not merge. It comments on the pull request,
+  closes it and keeps the branch, so no work is lost. It refuses uncommitted files, tracks that build
+  on this one, and commits that only the pull request has.
+  - `--by NUMBER` names the merged pull request that replaces it.
+  - When review threads are open, `--findings '[{"thread":"ID","outcome":"Fixed in #12"}]'` must say
+    what happens to each one. The refusal lists them.
+- `tracks merge ID` also records a merge that somebody made on GitHub. It checks that exactly this
+  track landed and says that Tracks did not check its reviews or checks.
+- `tracks cleanup ID` removes the checkout of a merged or retired track and keeps the branch. It lists
+  ignored files that look like credentials as `ignoredSecrets`, because Git deletes them too. Preview
+  with `--dry-run`.
+- `tracks cleanup --all` records merges made on GitHub and cleans up every finished track. It leaves a
+  track alone and gives the reason when it holds other commits, uncommitted files or ignored
+  credentials. That makes it safe to schedule, for example with cron:
+
+  ```sh
+  0 * * * * cd /path/to/repository && tracks cleanup --all --json >> ~/tracks-cleanup.log 2>&1
+  ```
+
+- `tracks prune [ID]` deletes the branches of merged tracks that were cleaned up, here and on the
+  remote. A branch that moved, is checked out, or has an open pull request from it or into it stays.
+  Branches of retired tracks always stay.
+
 ### Stacks
 
 `tracks open ID --parent OTHER` starts a track on top of another. When the parent has merged, run

@@ -101,6 +101,10 @@ export interface Host {
   // The conversation of a pull request, oldest first.
   comments(n: number): Promise<HostedComment[]>;
   comment(n: number, body: string): Promise<void>;
+  // Closes a pull request without merging it.
+  close(n: number): Promise<void>;
+  // Open pull requests from or into a branch of the repository.
+  openPullsOn(branch: string): Promise<number[]>;
   threads(n: number): Promise<ReviewThread[]>;
   reply(threadId: string, body: string): Promise<void>;
   resolveThread(threadId: string): Promise<void>;

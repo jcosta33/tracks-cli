@@ -45,8 +45,10 @@ The core no longer does. What is left is in the command map: project links and t
 | `review:repair`, `review:confirm` | `repair`, `confirm` | Ported. `findings` lists the threads. |
 | `deliver` | `readiness`, `merge` | Ported as `merge --report` and the `[delivery]` policy. |
 | `deliver --recover-lock`, `review:publish:recover` | `recover` | Ported. A lock ends with the command that held it, so there is no lock to recover. |
-| `lane:cleanup`, `lane:remove`, `lane:strand`, `lane:prune` | `cleanup` | Partial: needs abandoned work, artifact pruning and a scheduled run |
-| `branch:prune`, `pr:supersede`, `pr:retire` | `prune`, `supersede`, `retire` | To port |
+| `lane:cleanup`, `lane:remove`, `lane:strand` | `cleanup`, `cleanup --all`, `retire` | Ported. A scheduler runs `cleanup --all`; Tracks installs none. It does not look for programs that still use a folder. |
+| `lane:prune` | none | Deletes `node_modules` from idle lanes. Undecided, because it is not about delivery. |
+| `branch:prune` | `prune` | Ported for the branches of tracks. Other branches are not looked at. |
+| `pr:supersede`, `pr:retire` | `retire --by`, `retire` | Ported. Every open finding needs an outcome. Sourdaw's signed records and nested parents are not carried over. |
 | `ruleset:harden` | `readiness`, `merge` | Partial: both refuse an unprotected base. Changing repository settings stays a manual step. |
 | none | `verify` | New. Runs the checks policy names and records what happened. |
 | `trustedGithubWriteBootstrap.ts` | none | Not needed in this form. It protects scripts that live in the repository from being edited by a lane. A separately installed binary is not lane code. |

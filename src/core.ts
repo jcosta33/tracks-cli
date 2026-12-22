@@ -33,8 +33,15 @@ import {
   checks,
   readiness,
   merge,
+  recordMerged,
   recoverDelivery,
 } from "./commands/delivery";
+import {
+  prune,
+  recoverRetirement,
+  retire,
+  type RetireOptions,
+} from "./commands/closing";
 import type { PublishOptions } from "./commands/publication";
 import { verify } from "./commands/checks";
 import { issue, type IssueCommand } from "./commands/issues";
@@ -52,10 +59,13 @@ export type Command =
         | "sync"
         | "ready"
         | "readiness"
-        | "checks"
-        | "cleanup";
+        | "checks";
       id: string;
     }
+  // Without an ID it takes every finished track, and leaves what needs a person.
+  | { kind: "cleanup"; id?: string; unattended?: boolean }
+  | { kind: "prune"; id?: string }
+  | ({ kind: "retire"; id: string } & RetireOptions)
   | ({ kind: "publish"; id: string } & PublishOptions)
   | { kind: "verify"; id: string; check?: string }
   | {
@@ -87,7 +97,9 @@ export type RunResults = {
   open: Awaited<ReturnType<typeof open>>;
   claim: Awaited<ReturnType<typeof claim>>;
   sync: Awaited<ReturnType<typeof sync>>;
-  cleanup: Awaited<ReturnType<typeof cleanup>>;
+  cleanup: Awaited<ReturnType<typeof cleanup>> | Awaited<ReturnType<typeof tidy>>;
+  prune: Awaited<ReturnType<typeof prune>>;
+  retire: Awaited<ReturnType<typeof retire>>;
   publish: Awaited<ReturnType<typeof publish>>;
   verify: Awaited<ReturnType<typeof verify>>;
   ready: Awaited<ReturnType<typeof ready>>;
@@ -103,9 +115,43 @@ export type RunResults = {
   recover:
     | Awaited<ReturnType<typeof recoverLocal>>
     | Awaited<ReturnType<typeof recoverDelivery>>
+    | Awaited<ReturnType<typeof recoverRetirement>>
     | { pending: null; status: Awaited<ReturnType<typeof status>> };
 };
-async function runCommand(command: Command, options: Options) {
+// Records merges made on the host, then removes the folders of finished tracks. Each track is its
+// own command, so one that has to wait stops none of the others.
+async function tidy(store: Store, options: Options) {
+  const cleaned: string[] = [];
+  const recorded: string[] = [];
+  const skipped: { id: string; reason: string }[] = [];
+  for (const lane of Object.values(store.read().lanes)) {
+    const { id } = lane;
+    try {
+      let ended = ["merged", "retired"].includes(lane.phase);
+      if (lane.phase === "active" && lane.publication?.number) {
+        ended = !!(await runCommand({ kind: "record", id }, options));
+        if (ended) recorded.push(id);
+        // A preview has recorded nothing that the cleanup could see.
+        if (ended && options.dryRun) continue;
+      }
+      if (!ended) continue;
+      await runCommand({ kind: "cleanup", id, unattended: true }, options);
+      cleaned.push(id);
+    } catch (error) {
+      if (!(error instanceof LanesError) || error.code === "CANCELLED") throw error;
+      skipped.push({ id, reason: error.message });
+    }
+  }
+  return {
+    action: "cleanup",
+    cleaned,
+    recorded,
+    skipped,
+    ...(options.dryRun ? { dryRun: true } : {}),
+  };
+}
+type Internal = Command | { kind: "record"; id: string };
+async function runCommand(command: Internal, options: Options): Promise<unknown> {
   checkCancelled(options.signal);
   const git = await discoverGit(options.cwd, options.signal);
   if (command.kind === "init")
@@ -146,6 +192,7 @@ async function runCommand(command: Command, options: Options) {
     return issue(command, config, options, tracker);
   }
   const store = new Store(git.commonDir, options.signal);
+  if (command.kind === "cleanup" && command.id === undefined) return tidy(store, options);
   const readOnly =
     options.dryRun ||
     command.kind === "status" ||
@@ -214,7 +261,13 @@ async function runCommand(command: Command, options: Options) {
       case "sync":
         return sync(ctx, command.id);
       case "cleanup":
-        return cleanup(ctx, command.id);
+        return cleanup(ctx, command.id!, command);
+      case "retire":
+        return retire(ctx, command.id, command);
+      case "prune":
+        return prune(ctx, command.id);
+      case "record":
+        return recordMerged(ctx, command.id);
       case "publish":
         return publish(ctx, command.id, command);
       case "verify":
@@ -249,6 +302,7 @@ async function runCommand(command: Command, options: Options) {
       case "recover": {
         if (id !== undefined) laneFor(ctx, id);
         if (!pending) return { pending: null, status: await status(ctx) };
+        if (pending.kind === "retire") return recoverRetirement(ctx, pending);
         return ["open", "sync", "cleanup"].includes(pending.kind)
           ? recoverLocal(ctx, pending)
           : recoverDelivery(ctx, pending);

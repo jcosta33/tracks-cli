@@ -346,20 +346,62 @@ export async function sync(ctx: Context, id: string) {
   complete(ctx, lane);
   return { ...result, head };
 }
-export async function cleanup(ctx: Context, id: string) {
+// Ignored files that look like credentials. Git deletes them with the folder and says nothing.
+async function ignoredSecrets(ctx: Context, lane: Lane): Promise<string[]> {
+  const ignored = await ctx.git.exec(
+    [
+      "ls-files",
+      "-z",
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--",
+      ".",
+      ":(exclude,glob)**/node_modules/**",
+    ],
+    lane.path,
+  );
+  return ignored
+    .split("\0")
+    .filter((file) =>
+      /(^|\/)(\.env[^/]*|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(pem|key|p12|pfx))$/i.test(file),
+    );
+}
+export async function cleanup(
+  ctx: Context,
+  id: string,
+  options: { unattended?: boolean } = {},
+) {
   const lane = laneFor(ctx, id);
   if (!ctx.config.cleanup) fail("Cleanup is disabled");
-  if (lane.phase !== "merged" || !lane.merged)
-    fail("Track has no recorded merge");
+  const ended = lane.phase === "merged" ? lane.merged : lane.phase === "retired" ? lane.retired : undefined;
+  if (!ended) return fail("Track has no recorded merge");
   await assertOwner(ctx, lane);
   if (activeDescendants(ctx, id).length)
     fail("Active dependent tracks prevent cleanup");
-  const head = await assertCheckout(ctx, lane, true);
-  if (head !== lane.merged!.head) fail("Checkout differs from merged source");
-  const result = { action: "cleanup", id, path: lane.path, head };
+  // Somebody may have removed the folder by hand. Git can still list it then.
+  const present = existsSync(lane.path);
+  const head = present
+    ? await assertCheckout(ctx, lane, true)
+    : await ctx.git.resolve(`refs/heads/${lane.branch}`);
+  if (head !== ended.head) fail("Checkout differs from merged source");
+  const secrets = present ? await ignoredSecrets(ctx, lane) : [];
+  if (secrets.length && options.unattended)
+    fail(`Left for a person, because it would delete ${secrets.join(", ")}`);
+  const result = {
+    action: "cleanup",
+    id,
+    path: lane.path,
+    head,
+    ...(secrets.length ? { ignoredSecrets: secrets } : {}),
+  };
   if (ctx.options.dryRun) return { ...result, dryRun: true };
   begin(ctx, { kind: "cleanup", laneId: id, before: head });
-  await ctx.git.exec(["worktree", "remove", lane.path]);
+  if (
+    present ||
+    (await ctx.git.worktrees()).some((w) => resolve(w.path) === resolve(lane.path))
+  )
+    await ctx.git.exec(["worktree", "remove", lane.path]);
   if (
     (await ctx.git.worktrees()).some(
       (w) => resolve(w.path) === resolve(lane.path),
@@ -453,7 +495,7 @@ export async function recoverLocal(ctx: Context, pending: Pending) {
     return { ...result, disposition: "completed" };
   }
   if (pending.kind === "cleanup") {
-    if (!pending.before || !lane.merged || pending.before !== lane.merged.head)
+    if (!pending.before || pending.before !== (lane.merged ?? lane.retired)?.head)
       fail("Incomplete cleanup journal");
     const wt = (await ctx.git.worktrees()).find(
       (w) => resolve(w.path) === resolve(lane.path),
