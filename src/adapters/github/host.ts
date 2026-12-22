@@ -54,6 +54,8 @@ const sha = (v: unknown): string => {
     throw new LanesError("github_response", "Malformed GitHub revision");
   return s;
 };
+const threadComments = `nodes { body originalCommit { oid } author { __typename login } }
+  pageInfo { hasNextPage endCursor }`;
 const enc = (s: string) => encodeURIComponent(s);
 const label = (v: unknown): Label => {
   const l = object(v);
@@ -636,10 +638,7 @@ export class GitHub implements Host {
           reviewThreads(first: 50, after: $after) {
             nodes {
               id isResolved path line diffSide
-              comments(first: 100) {
-                totalCount
-                nodes { body originalCommit { oid } author { __typename login } }
-              }
+              comments(first: 100) { ${threadComments} }
             }
             pageInfo { hasNextPage endCursor }
           }
@@ -663,16 +662,14 @@ export class GitHub implements Host {
       const threads = object(pull.reviewThreads);
       for (const raw of array(threads.nodes)) {
         const thread = object(raw);
-        const comments = object(thread.comments);
-        const nodes = array(comments.nodes).map(object);
-        if (!nodes.length || comments.totalCount !== nodes.length)
-          throw new LanesError("github_response", "Incomplete review thread");
+        const nodes = await this.threadComments(string(thread.id), thread.comments);
+        const origin = nodes[0]!.originalCommit;
         found.push({
           id: string(thread.id),
           resolved: bool(thread.isResolved),
           path: string(thread.path),
           ...(thread.line == null ? {} : { line: number(thread.line) }),
-          head: sha(object(nodes[0]!.originalCommit).oid),
+          ...(origin == null ? {} : { head: sha(object(origin).oid) }),
           comments: nodes.map((comment) => {
             const author = comment.author == null ? undefined : object(comment.author);
             // GraphQL leaves out the ending that REST gives an App's login.
@@ -692,6 +689,32 @@ export class GitHub implements Host {
       after = string(info.endCursor);
     }
     throw new LanesError("github_response", "Incomplete review thread pagination");
+  }
+  private async threadComments(threadId: string, first: unknown): Promise<Obj[]> {
+    const nodes: Obj[] = [];
+    let connection = object(first);
+    for (let page = 0; page < 1000; page++) {
+      nodes.push(...array(connection.nodes).map(object));
+      const info = object(connection.pageInfo);
+      if (!bool(info.hasNextPage)) {
+        if (!nodes.length)
+          throw new LanesError("github_response", "Incomplete review thread");
+        return nodes;
+      }
+      const data = await this.graphql(
+        `query($threadId: ID!, $after: String!) {
+          node(id: $threadId) {
+            ... on PullRequestReviewThread {
+              comments(first: 100, after: $after) { ${threadComments} }
+            }
+          }
+        }`,
+        { threadId, after: string(info.endCursor) },
+        "list review comments",
+      );
+      connection = object(object(data.node).comments);
+    }
+    throw new LanesError("github_response", "Incomplete review comment pagination");
   }
   async reply(threadId: string, body: string): Promise<void> {
     const data = await this.graphql(

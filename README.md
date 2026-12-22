@@ -151,7 +151,7 @@ tracks review example --verdict approve --signature "$SIGNATURE" \
 
 - `tracks review ID --bundle` writes the review into a folder instead of the output: `patch.diff`, a
   `manifest.json` with the evidence, changed files, checks and earlier findings, and
-  `since-last-review.diff` when an earlier commit was reviewed. That last file helps to find what
+  `since-last-review.diff` when an eligible reviewer has judged an earlier commit. That last file helps to find what
   changed. The reviewer still judges the whole patch.
 - A request for changes can point at changed lines:
 
@@ -165,9 +165,10 @@ tracks review example --verdict approve --signature "$SIGNATURE" \
 - `tracks findings ID` lists the threads on the pull request.
 - `tracks repair ID --thread THREAD --summary TEXT [--commit SHA]` is the author's record, on the
   thread, of the published commit that answers a finding. It leaves the thread open.
-- `tracks confirm ID [--thread THREAD]` is the reviewer's agreement. It resolves the threads that
-  the reviewer started and that have such a record, and lists the others with the reason. Look at
-  the repairs first: Tracks checks that the commit exists and is newer than the finding, not that it
+- `tracks confirm ID` is the reviewer's agreement. It resolves the threads that the reviewer started
+  and that have such a record, unless the reviewer replied after it, and lists the others with the
+  reason. `--thread THREAD` confirms one, also when someone else started it or a rewritten history
+  leaves doubt. Look at the repairs first: Tracks checks where the commit comes from, not that it
   works. A GitHub App needs write access to contents for this.
 - `tracks hold ID --reason TEXT` marks a track as waiting for a person, which blocks `ready` and
   `merge` until `tracks resume ID`. Use it instead of guessing.
@@ -179,7 +180,7 @@ sensitive = ["test/", ".github/"] # changes below these paths are listed in revi
 roundLimit = 5               # from then on, advise asking the person; blocks nothing
 requireSummary = true        # an approval needs --summary
 requireFindings = true       # a request for changes needs --findings
-approveAfterChecks = true    # an approval waits for required checks and resolved threads
+approveAfterChecks = true    # an approval waits for what else a merge requires
 ```
 
 All of these are off by default.

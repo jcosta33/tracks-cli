@@ -24,6 +24,7 @@ import {
 import { runChecks, verification } from "./checks";
 import { trackDetails } from "./naming";
 import {
+  eligible,
   parseFindings,
   publicReviews,
   roundsOf,
@@ -378,16 +379,7 @@ async function reviewResults(
   let approvals = 0,
     blocked = false;
   for (const r of latest.values()) {
-    const named = ctx.config.reviewers.some((x) => eq(x, r.reviewer));
-    if (
-      eq(r.reviewer, p.author) ||
-      (!named &&
-        (!["OWNER", "MEMBER", "COLLABORATOR"].includes(
-          r.association.toUpperCase(),
-        ) ||
-          ctx.config.reviewers.length > 0))
-    )
-      continue;
+    if (!eligible(ctx, r, p.author)) continue;
     if (r.head !== ev.head) continue;
     if (r.state.toUpperCase() === "CHANGES_REQUESTED") blocked = true;
     else if (
@@ -591,7 +583,7 @@ export async function review(
   if (input.verdict === "approve") {
     if (rules.requireSummary && !summary)
       fail("Policy requires --summary with an approval");
-    if (rules.approveAfterChecks) await assertChecked(ctx, lane);
+    if (rules.approveAfterChecks) await assertChecked(ctx, lane, prepared.evidence);
   } else if (input.findings !== undefined) {
     if (!ctx.host) fail("Findings on lines need a hosted provider");
     findings = await parseFindings(ctx, prepared.evidence, input.findings);
@@ -700,11 +692,13 @@ export async function review(
     ...prepared.evidence,
   };
 }
-async function assertChecked(ctx: Context, lane: Lane) {
+async function assertChecked(ctx: Context, lane: Lane, ev: Evidence) {
   const { results } = await checkResults(ctx, lane);
   const waiting = ctx.config.requiredChecks.filter(
     (name) => results.find((r) => r.name === name)?.state !== "pass",
   );
+  for (const { check, required, state } of await verification(ctx, lane, ev))
+    if (required && state !== "pass") waiting.push(check);
   if (waiting.length)
     throw new LanesError(
       "CHECKS_BLOCKED",

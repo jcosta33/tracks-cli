@@ -41,8 +41,8 @@ export type ReviewThread = {
   path: string;
   // Undefined when the line is gone from the current change.
   line?: number;
-  // The revision the thread was started on.
-  head: string;
+  // The revision the thread was started on, unless the service no longer knows it.
+  head?: string;
   // Oldest first, and complete. A deleted account has no author.
   comments: { author?: string; body: string }[];
 };

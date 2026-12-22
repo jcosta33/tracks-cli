@@ -11,7 +11,7 @@ type Thread = {
   isResolved: boolean;
   path: string;
   line: number;
-  head: string;
+  head: string | null;
   comments: { login: string; bot: boolean; body: string }[];
 };
 async function scenario(
@@ -43,6 +43,7 @@ async function scenario(
     threads: [] as Thread[],
     reviews: [] as any[],
     calls: [] as string[],
+    user: "judge[bot]",
   };
   const full = { full_name: "acme/repo" };
   const tip = (ref: string) => git(bare, "rev-parse", `refs/heads/${ref}`);
@@ -73,6 +74,16 @@ async function scenario(
       host.threads.find((t) => t.id === v.threadId)!.isResolved = true;
       return { resolveReviewThread: { thread: { id: v.threadId, isResolved: true } } };
     }
+    const comments = (t: Thread, from: number) => ({
+      nodes: t.comments.slice(from, from + 2).map((c) => ({
+        body: c.body,
+        originalCommit: t.head && { oid: t.head },
+        author: { __typename: c.bot ? "Bot" : "User", login: c.login },
+      })),
+      pageInfo: { hasNextPage: from + 2 < t.comments.length, endCursor: String(from + 2) },
+    });
+    if (v.threadId)
+      return { node: { comments: comments(host.threads.find((t) => t.id === v.threadId)!, Number(v.after)) } };
     const at = Number(v.after ?? 0);
     return {
       repository: {
@@ -81,14 +92,7 @@ async function scenario(
             nodes: host.threads.slice(at, at + 1).map((t) => ({
               ...t,
               diffSide: "RIGHT",
-              comments: {
-                totalCount: t.comments.length,
-                nodes: t.comments.map((c) => ({
-                  body: c.body,
-                  originalCommit: { oid: t.head },
-                  author: { __typename: c.bot ? "Bot" : "User", login: c.login },
-                })),
-              },
+              comments: comments(t, 0),
             })),
             pageInfo: { hasNextPage: at + 1 < host.threads.length, endCursor: String(at + 1) },
           },
@@ -104,7 +108,7 @@ async function scenario(
       const call = `${req.method} ${path}`;
       const input: any = req.method === "GET" ? undefined : await req.json();
       if (call === "POST /graphql") return Response.json({ data: graphql(input) });
-      if (call === "GET /user") return Response.json({ login: "judge[bot]" });
+      if (call === "GET /user") return Response.json({ login: host.user });
       if (call === "GET /branches/main") return Response.json({ commit: { sha: tip("main") } });
       if (call === "GET /pulls") return Response.json(host.opened ? [pull()] : []);
       if (call === "POST /pulls") {
@@ -168,8 +172,10 @@ async function scenario(
     git(repo, "commit", "-qm", "start");
     git(repo, "remote", "add", "origin", bare);
     git(repo, "push", "-q", "-u", "origin", "main");
-    const as = (command: Parameters<typeof run>[0], actor = "owner", dryRun = false) =>
-      run(command, { cwd: repo, actor, dryRun }) as Promise<any>;
+    const as = (command: Parameters<typeof run>[0], actor = "owner", dryRun = false) => {
+      host.user = actor === "owner" ? "writer[bot]" : "judge[bot]";
+      return run(command, { cwd: repo, actor, dryRun }) as Promise<any>;
+    };
     const { path } = await as({ kind: "open", id: "feature" });
     const commit = async (file: string, text: string) => {
       await mkdir(dirname(join(path, file)), { recursive: true });
@@ -226,6 +232,7 @@ test("findings are repaired by the author and confirmed by the reviewer", () =>
       ["old.txt", 6, "old"],
       ["RULES.md", 1, "new"],
       ["*.txt", 3, "new"],
+      ["test", 1, "new"],
     ])
       await expect(reject([{ path, line, side, text: "x" }])).rejects.toThrow("not a changed line");
     await expect(reject([{ path: "old.txt", line: 3, text: " " }])).rejects.toThrow("Finding 1");
@@ -282,7 +289,7 @@ test("findings are repaired by the author and confirmed by the reviewer", () =>
       resolved: ["T1", "T2"],
       open: [
         { thread: "T3", reason: "No repair is recorded" },
-        { thread: "T4", reason: "Started by scanner[bot]; name it with --thread to confirm it" },
+        { thread: "T4", reason: "Started by scanner[bot]" },
       ],
     });
     expect(host.calls).toEqual(["reply T1", "resolve T1", "reply T2", "resolve T2"]);
@@ -291,8 +298,20 @@ test("findings are repaired by the author and confirmed by the reviewer", () =>
     host.calls = [];
     expect(await as({ kind: "confirm", id, thread: "T1" }, "judge")).toMatchObject({ resolved: ["T1"] });
     expect(host.calls).toEqual(["resolve T1"]);
-    await as({ kind: "confirm", id, thread: "T4" }, "judge");
+    // An objection stands until the reviewer names the thread.
+    host.threads[0]!.isResolved = false;
+    host.threads[0]!.comments.push({ login: "judge", bot: true, body: "Still broken" });
+    host.threads[1]!.isResolved = false;
+    host.threads[1]!.head = null;
+    expect((await as({ kind: "confirm", id }, "judge")).open.slice(0, 2)).toEqual([
+      { thread: "T1", reason: "You replied after the repair" },
+      { thread: "T2", reason: "The reviewed commit is gone" },
+    ]);
+    for (const thread of ["T1", "T2", "T4"])
+      expect(await as({ kind: "confirm", id, thread }, "judge")).toMatchObject({ resolved: [thread] });
 
+    // A stranger's review changes nothing.
+    host.reviews.push({ ...host.reviews[0], user: { login: "stranger" }, commit_id: fix });
     host.reviews.push({ ...host.reviews[0], user: { login: "judge[bot]" } });
     const again = await as({ kind: "review", id, bundle: true }, "judge");
     expect(again.rounds.changesRequested).toBe(2);
@@ -327,6 +346,42 @@ test("findings are repaired by the author and confirmed by the reviewer", () =>
     const { rounds, sensitiveChanges: seen } = await as({ kind: "readiness", id });
     expect(rounds.changesRequested).toBe(2);
     expect(seen).toEqual(["test/a é.txt"]);
+  }), 60000);
+
+test("findings and repairs follow moved files, merges and lost commits", () =>
+  scenario('reviewers=["judge[bot]"]\n', async ({ host, path, as, commit, publish }) => {
+    const git = (...args: string[]) => {
+      const p = spawnSync("git", args, { cwd: path, encoding: "utf8" });
+      if (p.status) throw new Error(p.stderr);
+      return p.stdout.trim();
+    };
+    git("mv", "old.txt", "new.txt");
+    await commit("new.txt", "1\n2\n3\n4\nfive\n");
+    await publish();
+    const { evidence } = await as({ kind: "review", id });
+    const reject = (line: number) =>
+      as({ kind: "review", id, verdict: "request-changes", signature: evidence.signature, findings: JSON.stringify([{ path: "new.txt", line, text: "x" }]) }, "judge");
+    await expect(reject(2)).rejects.toThrow("not a changed line");
+    await reject(5);
+    // Somebody else's account could post a repair, but it would not count.
+    const repair = (commit?: string) =>
+      as({ kind: "repair", id, thread: "T1", summary: "Fixed", commit });
+    git("checkout", "-q", "-b", "side");
+    const side = await commit("side.txt", "s\n");
+    git("checkout", "-q", "lanes/feature");
+    git("merge", "-q", "--no-ff", "--no-edit", "side");
+    await publish();
+    await expect(repair()).rejects.toThrow("only merges");
+    await repair(side);
+    host.reviews[0].commit_id = "a".repeat(40);
+    const { bundle } = await as({ kind: "review", id, bundle: true }, "judge");
+    expect(JSON.parse(await readFile(join(bundle, "manifest.json"), "utf8"))).toMatchObject({
+      lastReview: { comparable: false },
+    });
+    host.threads[0]!.head = "b".repeat(40);
+    expect((await as({ kind: "confirm", id }, "judge")).open).toEqual([
+      { thread: "T1", reason: "The reviewed commit is gone" },
+    ]);
   }), 60000);
 
 test("a track can wait for a person", () =>

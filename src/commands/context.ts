@@ -149,6 +149,17 @@ export async function ensureCommit(ctx: Context, url: string, sha: string) {
       sha,
     ]);
 }
+// Whether a commit is here or could still be had from the host. A rewritten branch loses some.
+export async function obtain(ctx: Context, sha: string): Promise<boolean> {
+  const url = await ctx.git.exec(["remote", "get-url", ctx.config.remote!]);
+  try {
+    await ensureCommit(ctx, url, sha);
+    return true;
+  } catch (error) {
+    if (error instanceof LanesError && error.code === "GIT_FAILED") return false;
+    throw error;
+  }
+}
 export function assertSettled(lane: Lane): void {
   if (lane.pending)
     throw new LanesError(

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Evidence, Lane } from "../platform/state";
 import type { Finding, HostedReview } from "../ports/host";
 import { LanesError } from "../runtime";
-import { ensureCommit, type Context } from "./context";
+import { obtain, type Context } from "./context";
 import { listFindings } from "./findings";
 
 const usage = (message: string): never => {
@@ -14,19 +14,19 @@ async function diff(
   from: string,
   to: string,
   options: string[],
-  path?: string,
+  paths: string[] = [],
 ): Promise<Buffer> {
   const result = await ctx.git.run([
     "diff",
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
-    "--no-renames",
+    ...(options.includes("-M") ? [] : ["--no-renames"]),
     ...options,
     from,
     to,
     "--",
-    ...(path === undefined ? [] : [`:(literal)${path}`]),
+    ...paths.map((path) => `:(literal)${path}`),
   ]);
   if (result.code)
     throw new LanesError("GIT_FAILED", "Cannot compare the reviewed revisions");
@@ -56,10 +56,23 @@ export function roundsOf(ctx: Context, lane: Lane, reviews: HostedReview[]) {
       : {}),
   };
 }
-export const publicReviews = async (ctx: Context, lane: Lane) =>
-  ctx.host && lane.publication?.number
-    ? ctx.host.reviews(lane.publication.number)
-    : [];
+// Whether policy lets this account's reviews count. Anyone can review a public pull request.
+export function eligible(ctx: Context, review: HostedReview, author: string): boolean {
+  const { reviewers } = ctx.config;
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  return (
+    !same(review.reviewer, author) &&
+    (reviewers.length
+      ? reviewers.some((r) => same(r, review.reviewer))
+      : ["OWNER", "MEMBER", "COLLABORATOR"].includes(review.association.toUpperCase()))
+  );
+}
+export async function publicReviews(ctx: Context, lane: Lane): Promise<HostedReview[]> {
+  const number = lane.publication?.number;
+  if (!ctx.host || !number) return [];
+  const { author } = await ctx.host.pull(number);
+  return (await ctx.host.reviews(number)).filter((r) => eligible(ctx, r, author));
+}
 
 // Reads findings from JSON, or from a file named after @, and checks each against the change.
 export async function parseFindings(
@@ -91,14 +104,26 @@ export async function parseFindings(
       );
     return { path, line: line!, side, text };
   });
+  // Compared the way the host shows it, where a moved file only shows what else changed in it.
+  const shown = ["-M", "--diff-algorithm=myers"];
+  const entries = (await diff(ctx, ev.mergeBase, ev.head, [...shown, "--name-status", "-z"]))
+    .toString("utf8")
+    .split("\0");
+  const files = new Map<string, string[]>();
+  while (entries.length > 1) {
+    const paths = entries.splice(0, entries[0]!.startsWith("R") ? 3 : 2).slice(1);
+    files.set(paths.at(-1)!, paths);
+  }
   for (const { path, line, side } of findings) {
-    const patch = await diff(
-      ctx,
-      ev.mergeBase,
-      ev.head,
-      ["-U0", "--inter-hunk-context=0"],
-      path,
-    );
+    const patch = files.has(path)
+      ? await diff(
+          ctx,
+          ev.mergeBase,
+          ev.head,
+          [...shown, "-U0", "--inter-hunk-context=0"],
+          files.get(path),
+        )
+      : "";
     const changed = [
       ...patch.toString("utf8").matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm),
     ].some((hunk) => {
@@ -141,9 +166,14 @@ export async function writeBundle(
   const missing: string[] = [];
   for (const path of ctx.config.review.include) {
     // From the merge base, so the change cannot rewrite the rules it is judged by.
-    const file = await ctx.git.run(["show", `${evidence.mergeBase}:${path}`]);
-    if (file.code) missing.push(path);
-    else write(join("context", path), file.out);
+    const entry = await ctx.git.exec(["ls-tree", evidence.mergeBase, "--", `:(literal)${path}`]);
+    // A link or a folder has no text of its own.
+    if (!/^100(644|755) blob /.test(entry)) missing.push(path);
+    else {
+      const file = await ctx.git.run(["show", `${evidence.mergeBase}:${path}`]);
+      if (file.code) throw new LanesError("GIT_FAILED", `Cannot read ${path}`);
+      write(join("context", path), file.out);
+    }
   }
   const reviews = await publicReviews(ctx, lane);
   const last = reviews.findLast(
@@ -151,11 +181,9 @@ export async function writeBundle(
       r.head !== evidence.head &&
       ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state.toUpperCase()),
   );
-  if (last) {
-    const url = await ctx.git.exec(["remote", "get-url", ctx.config.remote!]);
-    await ensureCommit(ctx, url, last.head);
+  const comparable = !!last && (await obtain(ctx, last.head));
+  if (comparable)
     write("since-last-review.diff", await diff(ctx, last.head, evidence.head, ["--binary"]));
-  }
   const findings = ctx.host && lane.publication?.number ? await listFindings(ctx, lane) : [];
   write(
     "manifest.json",
@@ -170,7 +198,15 @@ export async function writeBundle(
         ...extra,
         ...(missing.length ? { missingContext: missing } : {}),
         ...(last
-          ? { lastReview: { head: last.head, state: last.state, reviewer: last.reviewer } }
+          ? {
+              lastReview: {
+                head: last.head,
+                state: last.state,
+                reviewer: last.reviewer,
+                // False when the reviewed commit is gone, so there is nothing to compare with.
+                comparable,
+              },
+            }
           : {}),
         findings,
       },
