@@ -4,8 +4,10 @@ import { LanesError } from "./runtime";
 const help = `tracks — manage changes in isolated Git worktrees
 
 Usage: tracks [global options] <command> [arguments] [options]
-Commands: init, doctor, status, open, claim, sync, publish, ready, review, checks, readiness, merge, recover, cleanup
+Commands: init, doctor, issue, status, open, claim, sync, publish, ready, review, checks, readiness, merge, recover, cleanup
   init [--base BRANCH] [--skip-skill]
+  issue show|claim NUMBER
+  issue release NUMBER --claim TOKEN
   open ID [--parent ID]
   publish ID [--title TITLE] [--body BODY]
   review ID [--verdict approve|request-changes --signature SHA [--body BODY] [--summary JSON]]
@@ -33,6 +35,7 @@ function parse(args: string[]): {
     "verdict",
     "signature",
     "summary",
+    "claim",
   ]);
   const booleans = new Set([
     "json",
@@ -74,6 +77,7 @@ function parse(args: string[]): {
   const allowed: Record<string, string[]> = {
     init: ["base", "skip-skill"],
     doctor: [],
+    issue: ["claim"],
     status: [],
     recover: [],
     open: ["parent"],
@@ -106,6 +110,26 @@ function parse(args: string[]): {
   for (const k of flags.keys())
     if (!globals.has(k) && !allowed[kind]!.includes(k))
       throw new LanesError("USAGE", `Option --${k} is not valid for ${kind}`);
+  if (kind === "issue") {
+    const [, action, number] = positional;
+    if (
+      (action !== "show" && action !== "claim" && action !== "release") ||
+      !number ||
+      positional.length !== 3
+    )
+      throw new LanesError("USAGE", "Expected issue show|claim|release NUMBER");
+    if ((action === "release") !== flags.has("claim"))
+      throw new LanesError("USAGE", "Only issue release takes --claim TOKEN");
+    return {
+      command: { kind, action, issue: number, claim: str("claim") },
+      cwd: str("repo") ?? process.cwd(),
+      actor: str("actor"),
+      dryRun: flags.has("dry-run"),
+      json: flags.has("json"),
+      help: false,
+      version: false,
+    };
+  }
   const needsId = !["init", "doctor", "status", "recover"].includes(kind);
   if (positional.length !== (needsId ? 2 : 1))
     throw new LanesError(

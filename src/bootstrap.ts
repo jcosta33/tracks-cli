@@ -122,10 +122,8 @@ export async function doctor(git: Git) {
       issues.push("Configured GitHub remote is missing");
     try {
       const host = new GitHub(config.config.repository!);
-      const token = host.simulated
-        ? process.env.LANES_GITHUB_TEST_TOKEN
-        : (process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN);
-      if (!token) issues.push("GitHub token environment variable is missing");
+      if (!host.authenticated)
+        issues.push("GitHub token environment variable is missing");
     } catch (e) {
       if (e instanceof LanesError && e.code === "CANCELLED") throw e;
       issues.push(
@@ -133,6 +131,12 @@ export async function doctor(git: Git) {
       );
     }
   }
+  if (
+    config?.config.tracker &&
+    config.config.provider !== "github" &&
+    !new GitHub(config.config.tracker.repository).authenticated
+  )
+    issues.push("GitHub token environment variable is missing");
   return {
     ok: issues.length === 0,
     issues,
@@ -141,6 +145,7 @@ export async function doctor(git: Git) {
     commonDir: git.commonDir,
     actor,
     provider: config?.config.provider,
+    tracker: config?.config.tracker?.provider,
     policyRef: config?.policyRef,
   };
 }

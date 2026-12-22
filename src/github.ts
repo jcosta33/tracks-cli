@@ -128,10 +128,14 @@ export class GitHub {
         ? process.env.LANES_GITHUB_TEST_TOKEN
         : (process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN));
   }
-  private get root(): string {
+  get authenticated(): boolean {
+    return !!this.token;
+  }
+  get root(): string {
     return `repos/${this.repo.split("/").map(enc).join("/")}`;
   }
-  private async request(
+  // request, pages and root are shared with the issue tracker adapter.
+  async request(
     path: string,
     method = "GET",
     body?: unknown,
@@ -166,13 +170,14 @@ export class GitHub {
         `GitHub request failed (HTTP ${response.status})`,
         { status: response.status },
       );
+    if (response.status === 204) return null;
     try {
       return await response.json();
     } catch {
       throw new LanesError("github_response", "Malformed GitHub response");
     }
   }
-  private async pages(
+  async pages(
     path: string,
     field?: string,
     validate?: (data: Obj) => void,

@@ -13,9 +13,11 @@ import {
   merge,
   recoverDelivery,
 } from "./delivery";
+import { issue, type IssueCommand } from "./issues";
 import type { Context } from "./context";
 
 export type Command =
+  | IssueCommand
   | { kind: "init"; base?: string; skipSkill?: boolean }
   | { kind: "doctor" | "status" | "recover" }
   | { kind: "open"; id: string; parent?: string }
@@ -40,6 +42,7 @@ export type Command =
       body?: string;
     };
 export type RunResults = {
+  issue: Awaited<ReturnType<typeof issue>>;
   init: Awaited<ReturnType<typeof initialize>>;
   doctor: Awaited<ReturnType<typeof doctor>>;
   status: Awaited<ReturnType<typeof status>>;
@@ -68,6 +71,9 @@ async function runCommand(command: Command, options: Options) {
       dryRun: options.dryRun,
     });
   if (command.kind === "doctor") return doctor(git);
+  // Issue claims live on the tracker, so a pending track operation never blocks them.
+  if (command.kind === "issue")
+    return issue(command, (await loadConfig(git)).config, options);
   const store = new Store(git.commonDir, options.signal);
   const execute = async (
     state: ReturnType<Store["read"]>,

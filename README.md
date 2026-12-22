@@ -228,6 +228,33 @@ cleanup = true
   HTTP service and use `LANES_GITHUB_TEST_TOKEN`. Tracks keeps real GitHub tokens
   away from loopback.
 
+### Issues
+
+An optional `[tracker]` table lets agents claim issues so that two of them never start the same one.
+
+```toml
+[tracker]
+provider = "github"
+repository = "owner/repo"   # defaults to the top-level repository
+claimants = []              # accounts whose claims count; empty means owners, members and collaborators
+
+[tracker.statuses]          # these are the defaults
+backlog = "Backlog"
+ready = "Todo"
+active = "In progress"
+review = "In review"
+```
+
+- `tracks issue claim NUMBER` accepts only an open issue in the ready status. It posts a claim
+  comment, checks that no other claim is active, and moves the issue to the active status. If two
+  agents claim at once, at least one withdraws. Keep the returned `token`.
+- `tracks issue release NUMBER --claim TOKEN` ends that claim and returns the issue to ready.
+- `tracks issue show NUMBER` prints the status and the active claim.
+
+Closing or reopening an issue ends its claims. The token in `GH_TOKEN` needs write access to
+issues. An App account must be listed in `claimants`, such as `my-app[bot]`. See
+[adapters](docs/adapters.md) for supporting another tracker and for the Sourdaw port.
+
 ### Ownership and recovery
 
 - Git identity or `--actor` identifies the operator. Local identities are

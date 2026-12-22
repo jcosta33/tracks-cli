@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { Git } from "./git";
 import { LanesError } from "./runtime";
+import { workStates, type TrackerConfig, type WorkState } from "./tracker";
 export type Config = {
   base: string;
   provider: "local" | "github";
@@ -20,6 +21,7 @@ export type Config = {
   requirePublication: boolean;
   strategy: "ff-only" | "merge" | "squash" | "rebase";
   cleanup: boolean;
+  tracker?: TrackerConfig;
 };
 const keys = new Set([
   "version",
@@ -40,7 +42,10 @@ const keys = new Set([
   "requirePublication",
   "strategy",
   "cleanup",
+  "tracker",
 ]);
+const repositoryName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 function bad(message: string): never {
   throw new LanesError("INVALID_CONFIG", message);
 }
@@ -56,6 +61,69 @@ function branch(s: string): boolean {
     !/[\x00-\x20\x7f~^:?*\\\[]/.test(s) &&
     !s.split("/").some((p) => !p || p.startsWith(".") || p.endsWith(".lock"))
   );
+}
+function table(
+  value: unknown,
+  name: string,
+  allowed: readonly string[],
+): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return bad(`Invalid ${name}`);
+  for (const key of Object.keys(value))
+    if (!allowed.includes(key)) bad(`Unknown configuration key: ${name}.${key}`);
+  return value as Record<string, unknown>;
+}
+function parseTracker(raw: unknown, repository?: string): TrackerConfig {
+  const data = table(raw, "tracker", [
+    "provider",
+    "repository",
+    "claimants",
+    "claimText",
+    "releaseText",
+    "statuses",
+  ]);
+  const line = (source: Record<string, unknown>, key: string, def?: string) => {
+    const v = source[key] ?? def;
+    if (typeof v !== "string" || !v || v !== v.trim() || /[\x00-\x1f\x7f]/.test(v))
+      return bad(`Invalid tracker ${key}`);
+    return v;
+  };
+  if (data.provider !== "github") bad("Invalid tracker provider");
+  const name = line(data, "repository", repository);
+  if (!repositoryName.test(name)) bad("Invalid tracker repository");
+  const claimants = data.claimants ?? [];
+  // App accounts end in [bot].
+  if (
+    !Array.isArray(claimants) ||
+    claimants.some(
+      (c) => typeof c !== "string" || !githubLogin.test(c.replace(/\[bot\]$/, "")),
+    )
+  )
+    return bad("Invalid tracker claimants");
+  const template = (key: string, def: string) => {
+    const v = line(data, key, def);
+    if (v.split("{token}").length !== 2) bad(`Tracker ${key} needs one {token}`);
+    return v;
+  };
+  const claimText = template("claimText", "Claimed with Tracks ({token}).");
+  const releaseText = template("releaseText", "Released with Tracks ({token}).");
+  const names = table(data.statuses ?? {}, "tracker.statuses", workStates);
+  const statuses: Record<WorkState, string> = {
+    backlog: line(names, "backlog", "Backlog"),
+    ready: line(names, "ready", "Todo"),
+    active: line(names, "active", "In progress"),
+    review: line(names, "review", "In review"),
+  };
+  if (new Set(Object.values(statuses)).size !== workStates.length)
+    bad("Tracker statuses must differ");
+  return {
+    provider: "github",
+    repository: name,
+    claimants: claimants as string[],
+    claimText,
+    releaseText,
+    statuses,
+  };
 }
 export function parseConfig(text: string, root: string): Config {
   let data: Record<string, unknown>;
@@ -174,6 +242,9 @@ export function parseConfig(text: string, root: string): Config {
     requirePublication: bool("requirePublication", provider === "github"),
     strategy: strategy as Config["strategy"],
     cleanup: bool("cleanup", true),
+    ...(data.tracker === undefined
+      ? {}
+      : { tracker: parseTracker(data.tracker, repository) }),
   };
 }
 export function configTemplate(base: string): string {
