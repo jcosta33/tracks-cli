@@ -160,6 +160,17 @@ test("the repository's own Git settings never see or redirect the token", () =>
     git("commit", "-q", "--allow-empty", "-m", "one");
     const head = git("rev-parse", "HEAD");
     const repository = await discoverGit(dir);
+    git("config", "alias.show-token", "!echo token=$GH_TOKEN");
+    const before = process.env.GH_TOKEN;
+    process.env.GH_TOKEN = "ambient";
+    try {
+      expect(await repository.exec(["show-token"])).toBe("token=ambient");
+      repository.withoutTokens = true;
+      expect(await repository.exec(["show-token"])).toBe("token=");
+    } finally {
+      if (before === undefined) delete process.env.GH_TOKEN;
+      else process.env.GH_TOKEN = before;
+    }
     // Everything Git would use for the transfer.
     const settings = await repository.isolated(["config", "--list"], access.env);
     expect(settings.split("\n").filter((s) => !/^(core|gc|maintenance)\./.test(s))).toEqual([
@@ -298,7 +309,7 @@ test("commands follow the host's policy and act as the configured account", () =
       git(second, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x");
       git(second, "config", "lanes.policyRef", "refs/heads/main");
       await expect(run({ kind: "status" }, { ...options, cwd: second })).rejects.toThrow(
-        "add this checkout",
+        `add ${second}`,
       );
       policy = policy.replace("acme/repo", "acme/other");
       await expect(run({ kind: "status" }, options)).rejects.toThrow("Policy names acme/other");

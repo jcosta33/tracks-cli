@@ -304,6 +304,8 @@ command = ["gh", "auth", "token", "--user", "jo"]
 - Git pushes and fetches use the same account over HTTPS. They run apart from the repository's own
   Git settings and hooks, because work in the repository can change those and could take the token.
   Uploads that rely on a hook, such as Git LFS, are therefore not made.
+- Other Git commands run without `GH_TOKEN` and `GITHUB_TOKEN` when identities are configured.
+  Without them, hooks and filters in the repository can read those variables, as with plain Git.
 - An App on a private repository also needs to read contents, checks and commit statuses.
 - With `policyBranch` every command except `init` needs the network, and `lanes.policyRef` is not
   used.

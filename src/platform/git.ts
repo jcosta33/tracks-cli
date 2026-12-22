@@ -17,6 +17,7 @@ async function command(
   cwd: string,
   signal?: AbortSignal,
   extra?: Record<string, string>,
+  withoutTokens = false,
 ): Promise<{ code: number; out: Buffer; err: string }> {
   checkCancelled(signal);
   return new Promise((resolve, reject) => {
@@ -35,6 +36,10 @@ async function command(
         )
       )
         delete env[key as keyof typeof env];
+    if (withoutTokens)
+      for (const key of Object.keys(env))
+        if (/^(GH|GITHUB)_(ENTERPRISE_)?TOKEN$/.test(key))
+          delete env[key as keyof typeof env];
     Object.assign(env, extra);
     const child = spawn("git", [...args], {
       cwd,
@@ -65,13 +70,15 @@ async function command(
   });
 }
 export class Git {
+  // Set when Tracks signs in by itself, so hooks and filters never see hosting tokens.
+  withoutTokens = false;
   constructor(
     readonly root: string,
     readonly commonDir: string,
     readonly signal?: AbortSignal,
   ) {}
   run(args: readonly string[], cwd = this.root, env?: Record<string, string>) {
-    return command(args, cwd, this.signal, env);
+    return command(args, cwd, this.signal, env, this.withoutTokens);
   }
   async exec(
     args: readonly string[],
@@ -98,10 +105,11 @@ export class Git {
     try {
       for (const part of ["refs", "objects"]) await mkdir(join(dir, part));
       await writeFile(join(dir, "HEAD"), "ref: refs/heads/none\n");
-      // Maintenance here would treat every object as unused.
+      // Maintenance here would treat every object as unused, and asking an alternate store for its
+      // refs would load that store's settings.
       await writeFile(
         join(dir, "config"),
-        "[core]\n\trepositoryformatversion = 0\n\tbare = true\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
+        "[core]\n\trepositoryformatversion = 0\n\tbare = true\n\talternateRefsCommand = true\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
       );
       // Git needs to know what is already here, or it transfers and checks the whole history.
       const known = await this.exec([

@@ -147,12 +147,12 @@ export function userRepository(root: string): UserRepository | undefined {
   });
 }
 // A moved or second checkout would otherwise lose its accounts and trusted policy unnoticed.
-export function assertNotListedElsewhere(repository: string): void {
+export function assertNotListedElsewhere(repository: string, root: string): void {
   const entry = userRepositories().find(
     (r) => r.repository.toLowerCase() === repository.toLowerCase(),
   );
   if (entry)
     bad(
-      `${repository} is configured for ${entry.path}; add this checkout to the user configuration`,
+      `${repository} is configured for ${entry.path}; add ${root} to the user configuration`,
     );
 }

@@ -82,22 +82,21 @@ async function runCommand(command: Command, options: Options) {
       skipSkill: command.skipSkill,
       dryRun: options.dryRun,
     });
+  git.withoutTokens = !!userRepository(git.root)?.identities;
   const policy = async (role: Role = "author"): Promise<Policy> => {
     const user = userRepository(git.root);
     const loaded = await loadConfig(
       git,
       user?.policyBranch ? () => hostedPolicy(user, options, role) : undefined,
     );
-    for (const name of [
-      loaded.config.repository,
-      loaded.config.tracker?.repository,
-    ])
-      if (!name) continue;
-      else if (!user) assertNotListedElsewhere(name);
-      else if (name.toLowerCase() !== user.repository.toLowerCase())
+    const { repository, tracker } = loaded.config;
+    // Another project may track its issues in a listed repository.
+    if (!user && repository) assertNotListedElsewhere(repository, git.root);
+    for (const name of user ? [repository, tracker?.repository] : [])
+      if (name && name.toLowerCase() !== user!.repository.toLowerCase())
         throw new LanesError(
           "INVALID_USER_CONFIG",
-          `Policy names ${name}, but this checkout is configured for ${user.repository}`,
+          `Policy names ${name}, but this checkout is configured for ${user!.repository}`,
         );
     return loaded;
   };
