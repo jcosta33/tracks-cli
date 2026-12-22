@@ -693,3 +693,54 @@ describe('GitHub ruleset bypass and linear history', () => {
     await expect(g.merge()).rejects.toMatchObject({ message: expect.stringContaining('pagination limit') }); expect(g.calls.puts).toBe(0);
   });
 });
+
+describe('GitHub markReady', () => {
+  const draftPull = { ...pull, node_id: 'PR_node4', draft: true };
+  const success = { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } };
+  test('converts a draft with its node id through GraphQL only', async () => {
+    let draft = true, sent: { query: string; variables: unknown } | undefined;
+    const requests: string[] = [];
+    const gh = client((url, init) => {
+      requests.push(`${init.method ?? 'GET'} ${url.pathname}`);
+      if (url.pathname === '/graphql') { sent = JSON.parse(String(init.body)); draft = false; return success; }
+      return { ...draftPull, draft };
+    });
+    const result = await gh.markReady(4, A);
+    expect(result.changed).toBe(true); expect(result.pull.draft).toBe(false);
+    expect(sent?.query).toMatch(/markPullRequestReadyForReview\s*\(\s*input/); expect(sent?.variables).toEqual({ pullRequestId: 'PR_node4' });
+    expect(sent?.query).toMatch(/\$pullRequestId:\s*ID!/); expect(sent?.query).toMatch(/pullRequestId:\s*\$pullRequestId/); expect(sent?.query).toMatch(/pullRequest\s*\{\s*isDraft\s*\}/);
+    expect(requests.filter(r => r.startsWith('PATCH'))).toEqual([]);
+  });
+  test('is a no-op without a mutation when the pull is not a draft', async () => {
+    let posts = 0;
+    const gh = client((url, init) => { if (init.method === 'POST') posts++; return pull; });
+    expect((await gh.markReady(4, A)).changed).toBe(false); expect(posts).toBe(0);
+  });
+  test('refuses state or head mismatch and a missing node id before mutating', async () => {
+    let posts = 0;
+    const count = (init: RequestInit) => { if (init.method === 'POST') posts++; };
+    await expect(client((_u, i) => { count(i); return { ...draftPull, state: 'closed' }; }).markReady(4, A)).rejects.toThrow('not eligible');
+    await expect(client((_u, i) => { count(i); return { ...draftPull, merged: true, state: 'closed' }; }).markReady(4, A)).rejects.toThrow('not eligible');
+    await expect(client((_u, i) => { count(i); return { ...draftPull, merged: true }; }).markReady(4, A)).rejects.toThrow('not eligible');
+    await expect(client((_u, i) => { count(i); return draftPull; }).markReady(4, B)).rejects.toThrow('not eligible');
+    await expect(client((_u, i) => { count(i); return { ...pull, draft: true }; }).markReady(4, A)).rejects.toThrow('Malformed');
+    await expect(client((_u, i) => { count(i); return { ...draftPull, node_id: '' }; }).markReady(4, A)).rejects.toThrow('Malformed');
+    await expect(client((_u, i) => { count(i); return { ...draftPull, node_id: 123 }; }).markReady(4, A)).rejects.toThrow('Malformed');
+    expect(posts).toBe(0);
+  });
+  test('refuses error responses and conversions that are not confirmed', async () => {
+    const errored = client(url => url.pathname === '/graphql' ? { ...success, errors: [{ message: 'denied' }] } : draftPull);
+    await expect(errored.markReady(4, A)).rejects.toThrow('Cannot mark pull request ready');
+    // The first pull is a draft; the REST re-pull afterwards reports ready, so only the mutation response says it is still a draft.
+    let converted = false;
+    const stillDraft = client(url => {
+      if (url.pathname === '/graphql') { converted = true; return { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: true } } } }; }
+      return converted ? pull : draftPull;
+    });
+    await expect(stillDraft.markReady(4, A)).rejects.toThrow('still a draft');
+    const unconfirmed = client(url => url.pathname === '/graphql' ? success : draftPull);
+    await expect(unconfirmed.markReady(4, A)).rejects.toThrow('not marked ready');
+    const malformed = client(url => url.pathname === '/graphql' ? { data: null } : draftPull);
+    await expect(malformed.markReady(4, A)).rejects.toThrow('Malformed');
+  });
+});

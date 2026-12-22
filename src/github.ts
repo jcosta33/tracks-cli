@@ -14,6 +14,7 @@ export type Pull = {
   merged: boolean;
   mergeSha?: string;
   draft: boolean;
+  nodeId?: string;
 };
 export type HostedReview = {
   reviewer: string;
@@ -238,6 +239,9 @@ export class GitHub {
       merged,
       mergeSha,
       draft: bool(p.draft),
+      ...(typeof p.node_id === "string" && p.node_id
+        ? { nodeId: p.node_id }
+        : {}),
     };
   }
   async pull(n: number): Promise<Pull> {
@@ -347,6 +351,48 @@ export class GitHub {
         "Created pull request does not match",
       );
     return p;
+  }
+  async markReady(
+    n: number,
+    head: string,
+  ): Promise<{ pull: Pull; changed: boolean }> {
+    sha(head);
+    const p = await this.pull(n);
+    if (p.state !== "open" || p.merged || p.head !== head)
+      throw new LanesError(
+        "github_identity",
+        "Pull request is not eligible to be marked ready",
+      );
+    if (!p.draft) return { pull: p, changed: false };
+    if (!p.nodeId)
+      throw new LanesError("github_response", "Malformed GitHub response");
+    const result = object(
+      await this.request("graphql", "POST", {
+        query: `mutation($pullRequestId: ID!) {
+      markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) {
+        pullRequest { isDraft }
+      }
+    }`,
+        variables: { pullRequestId: p.nodeId },
+      }),
+    );
+    if (result.errors !== undefined)
+      throw new LanesError("github_response", "Cannot mark pull request ready");
+    const converted = object(
+      object(object(result.data).markPullRequestReadyForReview).pullRequest,
+    );
+    if (bool(converted.isDraft))
+      throw new LanesError(
+        "github_response",
+        "Pull request is still a draft after conversion",
+      );
+    const current = await this.pull(n);
+    if (current.draft || current.state !== "open" || current.head !== head)
+      throw new LanesError(
+        "github_identity",
+        "Pull request was not marked ready",
+      );
+    return { pull: current, changed: true };
   }
   async authenticatedActor(): Promise<string> {
     return string(object(await this.request("user")).login);

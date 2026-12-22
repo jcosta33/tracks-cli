@@ -6,6 +6,7 @@ import { LanesError, checkCancelled, type Options } from "./runtime";
 import { status, open, claim, sync, cleanup, recoverLocal } from "./lifecycle";
 import {
   publish,
+  ready,
   review,
   checks,
   readiness,
@@ -19,7 +20,14 @@ export type Command =
   | { kind: "doctor" | "status" | "recover" }
   | { kind: "open"; id: string; parent?: string }
   | {
-      kind: "claim" | "sync" | "readiness" | "checks" | "merge" | "cleanup";
+      kind:
+        | "claim"
+        | "sync"
+        | "ready"
+        | "readiness"
+        | "checks"
+        | "merge"
+        | "cleanup";
       id: string;
     }
   | { kind: "publish"; id: string; title?: string; body?: string }
@@ -40,6 +48,7 @@ export type RunResults = {
   sync: Awaited<ReturnType<typeof sync>>;
   cleanup: Awaited<ReturnType<typeof cleanup>>;
   publish: Awaited<ReturnType<typeof publish>>;
+  ready: Awaited<ReturnType<typeof ready>>;
   review: Awaited<ReturnType<typeof review>>;
   readiness: Awaited<ReturnType<typeof readiness>>;
   checks: Awaited<ReturnType<typeof checks>>;
@@ -88,6 +97,8 @@ async function runCommand(command: Command, options: Options) {
         return cleanup(ctx, command.id);
       case "publish":
         return publish(ctx, command.id, command.title, command.body);
+      case "ready":
+        return ready(ctx, command.id);
       case "review":
         return review(ctx, command.id, {
           verdict: command.verdict,

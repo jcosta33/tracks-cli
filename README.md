@@ -16,6 +16,7 @@ independent approval. Each agent runs commands under its own identity.
 | --- | --- | --- |
 | `author-bot` | `tracks open mute-thread` | Tracks reserves the ID, branch and worktree for the author and records the merge target. |
 | `author-bot` | `tracks claim mute-thread` | Tracks confirms ownership and checkout. The author edits and commits in that worktree. |
+| `author-bot` | `tracks publish mute-thread`, then `tracks ready mute-thread` | Tracks pushes the branch and opens a draft PR, then marks it ready for review. With the local provider, publish only; there is no ready step. |
 | `reviewer-bot` | `tracks review mute-thread` | The reviewer inspects the patch and tests, then takes the signature for that revision. |
 | `reviewer-bot` | `tracks review mute-thread --verdict approve --signature "$SIGNATURE"` | Tracks records the verdict. It rejects self-approval and stale signatures. |
 | `author-bot` | `tracks readiness mute-thread --json` | Tracks reports blockers. A new commit needs fresh approval even when all checks pass. |
@@ -217,8 +218,12 @@ cleanup = true
   commit, squash and rebase) at merge time, and a refusal there leaves a
   recovery journal to resolve with `tracks recover`. Bypass rights of
   other accounts are not visible, so review those on the host. New PRs start as
-  drafts. Mark them ready in GitHub, which controls hosted status and merge
-  eligibility.
+  drafts. The owner runs `tracks ready ID` to mark one ready for review. GitHub
+  still controls hosted status and merge eligibility. `tracks ready` refuses a
+  dirty checkout, a stale target or a publication that is not current, so
+  publish again after new commits. Marking an already-ready PR is a no-op, and
+  `--dry-run` previews the change. An interrupted run leaves a pending
+  operation that `tracks recover` reconciles.
 - **Simulate hosting in tests.** Set `LANES_GITHUB_API_URL` to an explicit loopback
   HTTP service and use `LANES_GITHUB_TEST_TOKEN`. Tracks keeps real GitHub tokens
   away from loopback.
