@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { GitHub } from '../src/github';
+import { GitHub } from '../src/adapters/github/host';
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40);
 const pull = { number: 4, html_url: 'https://github.com/acme/repo/pull/4', state: 'open', merged: false, merge_commit_sha: null, draft: false, user: { login: 'owner' }, head: { ref: 'feature', sha: A, repo: { full_name: 'acme/repo' } }, base: { ref: 'main', sha: B, repo: { full_name: 'acme/repo' } }, title: 'Title', body: '' };
@@ -171,6 +171,12 @@ describe('GitHub base protection', () => {
       const err = await g.merge().catch(e => e);
       expect(err).toMatchObject({ code: 'github_protection' }); expect(String(err.message)).toContain('required status check'); expect(g.calls.puts).toBe(0);
     }
+  });
+  test('a base that may move needs enforced checks but not strict ones', async () => {
+    const moving = (g: ReturnType<typeof gated>) => g.gh.merge(4, A, 'squash', { base: 'main' });
+    const classic = (strict: boolean, admins: boolean, contexts = ['ci']) => gated({ required_status_checks: { strict, contexts }, enforce_admins: { enabled: admins } }, []);
+    const loose = classic(false, true); await moving(loose); expect(loose.calls.puts).toBe(1);
+    for (const g of [classic(false, false), classic(false, true, []), gated(notProtected, [])]) { await expect(moving(g)).rejects.toMatchObject({ code: 'github_protection' }); expect(g.calls.puts).toBe(0); }
   });
   test('reads classic checks[] and requires strict, administrator-inclusive enforcement', async () => {
     const classic = (strict: boolean, admins: boolean, checks: unknown = [{ context: 'ci' }]) => ({ required_status_checks: { strict, checks }, enforce_admins: { enabled: admins } });

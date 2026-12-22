@@ -102,9 +102,14 @@ test("dry run, concurrent reservation, stacking and conflict recovery", async ()
     git(d, "add", ".");
     git(d, "commit", "-m", "base change");
     expect(tracks(d, "sync", "conflict").status).not.toBe(0);
-    expect(tracks(d, "open", "blocked").status).not.toBe(0);
+    // The interrupted track waits for recovery. Other tracks carry on.
+    expect(tracks(d, "sync", "conflict").body.error.code).toBe("PENDING_OPERATION");
+    expect(tracks(d, "open", "unaffected").status).toBe(0);
+    expect(tracks(d, "status").body.result.pending).toMatchObject([
+      { kind: "sync", laneId: "conflict" },
+    ]);
     git(lane, "merge", "--abort");
-    const recovered = tracks(d, "recover");
+    const recovered = tracks(d, "recover", "conflict");
     expect(recovered.status).toBe(0);
     expect(recovered.body.result.disposition).toBe("aborted");
   } finally {

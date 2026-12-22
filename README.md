@@ -172,6 +172,7 @@ requiredChecks = ["clean-worktree", "target-current"]
 reviewers = []
 approvals = 1
 requirePublication = false
+requireCurrentBase = true
 strategy = "ff-only"
 cleanup = true
 ```
@@ -201,8 +202,8 @@ cleanup = true
   repository, organization and enterprise rules for the base branch
   (`GET /repos/{owner}/{repo}/rules/branches/{branch}`). Merge needs at least
   one enforced required status check from either source: classic protection
-  with strict up-to-date checks, administrator enforcement and a required
-  context, or a ruleset with a required status check (strict checks are not
+  with strict up-to-date checks (unless `requireCurrentBase` is off),
+  administrator enforcement and a required context, or a ruleset with a required status check (strict checks are not
   required for rulesets). Merge also refuses a base whose rules require a merge
   queue or do not allow the configured `strategy`, and refuses the `merge`
   method when classic protection or a ruleset requires linear history (classic
@@ -224,9 +225,46 @@ cleanup = true
   publish again after new commits. Marking an already-ready PR is a no-op, and
   `--dry-run` previews the change. An interrupted run leaves a pending
   operation that `tracks recover` reconciles.
+- **Choose what a moving base means.** By default an approval and a merge hold only while the base
+  stays where it was reviewed. On a busy branch, set `requireCurrentBase = false` with the `merge`
+  or `squash` strategy. An approval then follows the reviewed commits and patch, and GitHub decides
+  whether the PR still merges cleanly. Tracks verifies that what landed is exactly the reviewed
+  commit merged into the commit it landed on, which needs Git 2.38. Required checks may then have
+  run against an older base, so choose this only when the project accepts that. Classic protection
+  no longer needs strict up-to-date checks.
 - **Simulate hosting in tests.** Set `LANES_GITHUB_API_URL` to an explicit loopback
   HTTP service and use `LANES_GITHUB_TEST_TOKEN`. Tracks keeps real GitHub tokens
   away from loopback.
+
+### Issues
+
+An optional `[tracker]` table lets agents claim issues so that two of them never start the same one.
+
+```toml
+[tracker]
+provider = "github"
+repository = "owner/repo"   # defaults to the top-level repository
+claimants = []              # accounts whose claims count; empty means owners, members and collaborators
+
+[tracker.statuses]          # these are the defaults
+backlog = "Backlog"
+ready = "Todo"
+active = "In progress"
+review = "In review"
+```
+
+- `tracks issue claim NUMBER` accepts only an open issue in the ready status. It posts a claim
+  comment, checks that no other claim is active, and moves the issue to the active status. If two
+  agents claim at once, at least one withdraws. Keep the returned `token`.
+- `tracks issue release NUMBER --claim TOKEN` ends that claim. The issue returns to ready only if
+  it is still in the active status and nobody else holds it. `statusChanged` says whether it moved.
+- `tracks issue show NUMBER` prints the status and the active claim.
+
+Closing or reopening an issue ends its claims. The token in `GH_TOKEN` needs write access to
+issues. Without `claimants`, repository owners, members and collaborators can claim. List them
+explicitly in an organization, because GitHub can report membership differently to different
+tokens. An App account must always be listed, such as `my-app[bot]`. See
+[adapters](docs/adapters.md) for supporting another tracker and for the Sourdaw port.
 
 ### Ownership and recovery
 
@@ -234,8 +272,12 @@ cleanup = true
   cooperative labels. Keep credentials in the environment.
 - `claim` can adopt a clean checkout at the configured path and branch when its
   base is integrated. The first safe claim reserves ownership.
-- Tracks stores mutable state under the Git common directory. Use `tracks recover`
-  to reconcile a pending operation and inspect its result before continuing.
+- Tracks stores mutable state under the Git common directory. Use `tracks recover ID`
+  to reconcile a pending operation and inspect its result before continuing. The ID can be left
+  out when only one track has one.
+- Each track has its own lock and its own pending operation, so an interrupted or slow track does
+  not hold up the others. A second command on the same track waits ten seconds, then refuses. A
+  pending operation in `tracks status` can also mean that a command is still running.
 - `cleanup` refuses ineligible work. Preserve unfinished work, dependent tracks
   and dirty worktrees. To roll back, stop operations and preserve the Git common
   directory and worktrees. Remove the executable only once no pending work needs recovery.
@@ -257,7 +299,8 @@ GitHub conditions merge on the head only; a concurrent base change can take effe
 
 The CLI calls each unit of work a track. For compatibility, version 1 keeps `lanes.toml`,
 `lanes.policyRef`, `LANES_*` variables, branch and worktree defaults, JSON fields such as `lanes`,
-and existing review and recovery state. Keep these in place. Run `tracks init`
+and existing review and recovery state. Keep these in place. The first change saved by this
+version upgrades the stored state, and older Tracks binaries then refuse to read it. Run `tracks init`
 to add `.agents/skills/tracks/SKILL.md`. It leaves any old `lanes` skill untouched.
 Check local customizations before retiring the old skill.
 

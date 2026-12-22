@@ -1,13 +1,15 @@
+import { Database } from "bun:sqlite";
 import { test, expect } from "bun:test";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { discoverGit } from "../src/git";
-import { initialize, doctor } from "../src/bootstrap";
-import { loadConfig } from "../src/config";
+import { discoverGit } from "../src/platform/git";
+import { initialize, doctor } from "../src/commands/bootstrap";
+import { loadConfig } from "../src/platform/config";
+import { hostFor, trackerAuthenticated } from "../src/adapters";
 import { skill } from "../src/skill";
-import { Store } from "../src/state";
+import { Store } from "../src/platform/state";
 async function repo() {
   const dir = await mkdtemp(join(tmpdir(), "lanes-test-"));
   const git = (...args: string[]) => {
@@ -66,42 +68,96 @@ test("init refuses symlink ancestors", async () => {
     await rm(other, { recursive: true, force: true });
   }
 });
-test("store serializes and persists across instances", async () => {
+const track = (id: string) => ({
+  id,
+  branch: id,
+  path: `/tmp/${id}`,
+  owner: "a",
+  target: { ref: "main", sha: "abc" },
+  phase: "active" as const,
+  reviews: [],
+});
+test("one track's lock serializes, other tracks run and both writes survive", async () => {
   const { dir } = await repo();
   try {
     const g = await discoverGit(dir);
     const a = new Store(g.commonDir);
     const b = new Store(g.commonDir);
     const sequence: string[] = [];
+    let other = () => {};
+    const ran = new Promise<void>((r) => (other = r));
     await Promise.all([
-      a.locked(async (s, save) => {
+      a.holding(["one"], async () => {
         sequence.push("a");
-        await new Promise((r) => setTimeout(r, 75));
-        s.lanes.one = {
-          id: "one",
-          branch: "one",
-          path: "/tmp/one",
-          owner: "a",
-          target: { ref: "main", sha: "abc" },
-          phase: "active",
-          reviews: [],
-        };
-        save();
+        // Ends only if the other track is not held up by this one.
+        await ran;
+        a.update((s) => void (s.lanes.one = track("one")));
         sequence.push("a done");
       }),
-      b.locked(async (s) => {
+      b.holding(["one"], async () => {
         sequence.push("b");
-        expect(s.lanes.one?.id).toBe("one");
+      }),
+      b.holding(["two"], async () => {
+        b.update((s) => void (s.lanes.two = track("two")));
+        other();
       }),
     ]);
     expect(sequence).toEqual(["a", "a done", "b"]);
-    expect(a.read().lanes.one?.owner).toBe("a");
+    expect(Object.keys(a.read().lanes).sort()).toEqual(["one", "two"]);
+    // Opposite orders of the same pair do not deadlock.
+    await Promise.all([
+      a.holding(["one", "two"], () => new Promise((r) => setTimeout(r, 50))),
+      b.holding(["two", "one"], async () => {}),
+    ]);
+    await expect(
+      a.holding(["one"], () => b.holding(["one"], async () => {}, 50)),
+    ).rejects.toThrow("Timed out");
+    expect(() =>
+      a.update((s) => {
+        s.lanes.three = track("three");
+        throw new Error("refused");
+      }),
+    ).toThrow("refused");
+    expect(a.read().lanes.three).toBeUndefined();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+test("a version 1 journal moves to its track", async () => {
+  const { dir } = await repo();
+  try {
+    const g = await discoverGit(dir);
+    const store = new Store(g.commonDir);
+    store.update(() => {});
+    const put = (state: unknown) => {
+      const db = new Database(join(g.commonDir, "lanes", "state.sqlite"));
+      db.query("UPDATE state SET value=?").run(JSON.stringify(state));
+      db.close();
+    };
+    const lanes = { one: track("one"), two: track("two") };
+    const pending = { kind: "sync", laneId: "one", before: "abc" };
+    put({ version: 1, lanes, pending });
+    expect(store.read()).toMatchObject({
+      version: 2,
+      lanes: { one: { pending }, two: {} },
+    });
+    expect(store.read().lanes.two!.pending).toBeUndefined();
+    for (const bad of [
+      { version: 1, lanes, pending: { ...pending, laneId: "gone" } },
+      { version: 1, lanes, pending: { ...pending, kind: "other" } },
+      { version: 2, lanes, pending },
+      { version: 2, lanes: { one: { ...track("one"), pending: { ...pending, laneId: "two" } } } },
+      { version: 3, lanes },
+    ]) {
+      put(bad);
+      expect(() => store.read()).toThrow("State is corrupt");
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 test("config accepts check names with spaces and rejects invalid strategy", async () => {
-  const { parseConfig } = await import("../src/config");
+  const { parseConfig } = await import("../src/platform/config");
   expect(
     parseConfig(
       'version=1\nbase="main"\nrequiredChecks=["Build and test"]\nreviewers=["reviewer@example.test"]',
@@ -161,7 +217,12 @@ test("doctor reports local GitHub prerequisites and propagates cancellation", as
     );
     git("add", "lanes.toml");
     git("commit", "-m", "policy");
-    const result = await doctor(g);
+    const adapters = {
+      host: (config: Parameters<typeof hostFor>[0]) =>
+        hostFor(config, { cwd: dir }),
+      trackerAuthenticated,
+    };
+    const result = await doctor(g, adapters);
     expect(result.issues).toContain("Configured GitHub remote is missing");
     expect(result.issues).toContain(
       "GitHub token environment variable is missing",
@@ -170,7 +231,7 @@ test("doctor reports local GitHub prerequisites and propagates cancellation", as
     controller.abort();
     const cancelled = await discoverGit(dir);
     Object.defineProperty(cancelled, "signal", { value: controller.signal });
-    await expect(doctor(cancelled)).rejects.toMatchObject({
+    await expect(doctor(cancelled, adapters)).rejects.toMatchObject({
       code: "CANCELLED",
     });
   } finally {

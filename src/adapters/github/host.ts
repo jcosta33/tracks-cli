@@ -1,33 +1,15 @@
-import { LanesError, checkCancelled } from "./runtime";
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { LanesError, checkCancelled } from "../../runtime";
+import type {
+  Host,
+  HostedCheck,
+  HostedReview,
+  MergeStrategy,
+  Pull,
+  RemoteGit,
+} from "../../ports/host";
 
-export type Pull = {
-  number: number;
-  url: string;
-  branch: string;
-  base: string;
-  head: string;
-  baseHead: string;
-  headRepository: string;
-  baseRepository: string;
-  author: string;
-  state: "open" | "closed";
-  merged: boolean;
-  mergeSha?: string;
-  draft: boolean;
-  nodeId?: string;
-};
-export type HostedReview = {
-  reviewer: string;
-  association: string;
-  head: string;
-  state: string;
-  body: string;
-};
-export type HostedCheck = {
-  name: string;
-  source: "check-run" | "status";
-  state: "pass" | "pending" | "fail";
-};
 type Obj = Record<string, unknown>;
 const object = (v: unknown): Obj => {
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -67,7 +49,78 @@ const sha = (v: unknown): string => {
 };
 const enc = (s: string) => encodeURIComponent(s);
 
-export class GitHub {
+export const githubScope = (repository: string): readonly string[] => [
+  repository.toLowerCase(),
+  process.env.LANES_GITHUB_API_URL ?? "https://api.github.com/",
+];
+export async function assertGitHubRemote(
+  repository: string,
+  git: RemoteGit,
+  fetchUrl: string,
+  pushUrl: string,
+): Promise<void> {
+  const refuse = (message: string): never => {
+    throw new LanesError("lane_state", message);
+  };
+  if (
+    isAbsolute(fetchUrl) &&
+    isAbsolute(pushUrl) &&
+    realpathSync(fetchUrl) !== realpathSync(pushUrl)
+  )
+    return refuse("Fetch and push remotes differ");
+  for (const value of [fetchUrl, pushUrl]) {
+    let identity: string | undefined;
+    const scp = /^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/.exec(value);
+    if (scp) identity = scp[1];
+    else {
+      try {
+        const u = new URL(value);
+        if (
+          ((u.protocol === "https:" && !u.username && !u.password) ||
+            (u.protocol === "ssh:" && u.username === "git" && !u.password)) &&
+          u.hostname === "github.com" &&
+          !u.port &&
+          !u.search &&
+          !u.hash
+        )
+          identity = u.pathname.replace(/^\//, "").replace(/\.git$/, "");
+      } catch {}
+    }
+    let simulated = false;
+    try {
+      const u = new URL(process.env.LANES_GITHUB_API_URL ?? "");
+      simulated =
+        u.protocol === "http:" &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname) &&
+        !u.username &&
+        !u.password &&
+        u.pathname === "/" &&
+        !u.search &&
+        !u.hash;
+    } catch {}
+    if (simulated) {
+      if (!isAbsolute(value))
+        return refuse("Simulation requires an absolute local bare remote");
+      const bare = await git.run([
+        "--git-dir",
+        value,
+        "rev-parse",
+        "--is-bare-repository",
+      ]);
+      if (bare.code !== 0 || bare.out.toString().trim() !== "true")
+        return refuse("Simulation requires a local bare remote");
+    } else if (
+      !(
+        identity &&
+        identity.toLowerCase() === repository.toLowerCase()
+      )
+    )
+      return refuse("Remote does not match configured GitHub repository");
+  }
+}
+
+export class GitHub implements Host {
+  readonly name = "github";
   readonly simulated: boolean;
   private readonly api: URL;
   private readonly repo: string;
@@ -128,10 +181,20 @@ export class GitHub {
         ? process.env.LANES_GITHUB_TEST_TOKEN
         : (process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN));
   }
-  private get root(): string {
+  get authenticated(): boolean {
+    return !!this.token;
+  }
+  get scope(): readonly string[] {
+    return githubScope(this.repo);
+  }
+  assertRemote(git: RemoteGit, fetchUrl: string, pushUrl: string) {
+    return assertGitHubRemote(this.repo, git, fetchUrl, pushUrl);
+  }
+  get root(): string {
     return `repos/${this.repo.split("/").map(enc).join("/")}`;
   }
-  private async request(
+  // request, pages and root are shared with the issue tracker adapter.
+  async request(
     path: string,
     method = "GET",
     body?: unknown,
@@ -166,13 +229,14 @@ export class GitHub {
         `GitHub request failed (HTTP ${response.status})`,
         { status: response.status },
       );
+    if (response.status === 204) return null;
     try {
       return await response.json();
     } catch {
       throw new LanesError("github_response", "Malformed GitHub response");
     }
   }
-  private async pages(
+  async pages(
     path: string,
     field?: string,
     validate?: (data: Obj) => void,
@@ -541,10 +605,11 @@ export class GitHub {
       ).sha,
     );
   }
-  // Classic branch protection: whether it alone enforces strict, administrator-inclusive required checks,
-  // and whether it requires linear history. A 404 means the branch has no classic protection; any other failure blocks.
+  // Classic branch protection: whether it alone enforces administrator-inclusive required checks, strict
+  // ones when the base must be current, and whether it requires linear history. A 404 means the branch has no classic protection; any other failure blocks.
   private async classicProtection(
     branch: string,
+    currentBase: boolean,
   ): Promise<{ satisfying: boolean; linearHistory: boolean }> {
     let raw: unknown;
     try {
@@ -578,7 +643,7 @@ export class GitHub {
         : array(checks.checks).map((item) => string(object(item).context));
     return {
       satisfying:
-        checks.strict === true &&
+        (!currentBase || checks.strict === true) &&
         object(p.enforce_admins).enabled === true &&
         contexts.length + required.length > 0,
       linearHistory,
@@ -649,9 +714,10 @@ export class GitHub {
   }
   async requireProtectedBase(
     branch: string,
-    strategy: "merge" | "squash" | "rebase",
+    strategy: MergeStrategy,
+    currentBase = true,
   ): Promise<void> {
-    const classic = await this.classicProtection(branch);
+    const classic = await this.classicProtection(branch, currentBase);
     const rules = await this.branchRules(branch);
     const refuse = (message: string): never => {
       throw new LanesError("github_protection", message);
@@ -667,7 +733,7 @@ export class GitHub {
     if (classic.satisfying) return;
     if (rules.contexts.length === 0)
       refuse(
-        "Base needs an enforced required status check from branch protection (strict, administrators included) or a ruleset",
+        `Base needs an enforced required status check from branch protection (${currentBase ? "strict, " : ""}administrators included) or a ruleset`,
       );
     // A ruleset only counts when it is active and this account cannot bypass it, like administrator enforcement on classic protection.
     const reported: string[] = [];
@@ -687,12 +753,14 @@ export class GitHub {
   async merge(
     n: number,
     head: string,
-    strategy: "merge" | "squash" | "rebase",
-    expected: { base: string; baseHead: string },
+    strategy: MergeStrategy,
+    expected: { base: string; baseHead?: string },
   ): Promise<{ sha: string }> {
     number(n);
     sha(head);
-    sha(expected.baseHead);
+    const { baseHead } = expected;
+    if (baseHead !== undefined) sha(baseHead);
+    const moved = (seen: string) => baseHead !== undefined && seen !== baseHead;
     string(expected.base);
     if (!["merge", "squash", "rebase"].includes(strategy))
       throw new LanesError("github_input", "Invalid merge strategy");
@@ -704,7 +772,7 @@ export class GitHub {
       );
     if (
       p.base !== expected.base ||
-      p.baseHead !== expected.baseHead ||
+      moved(p.baseHead) ||
       p.headRepository.toLowerCase() !== this.repo.toLowerCase()
     ) {
       throw new LanesError(
@@ -712,7 +780,11 @@ export class GitHub {
         "Pull request base or repository changed",
       );
     }
-    await this.requireProtectedBase(expected.base, strategy);
+    await this.requireProtectedBase(
+      expected.base,
+      strategy,
+      baseHead !== undefined,
+    );
     const current = await this.pull(n);
     if (
       current.state !== "open" ||
@@ -720,9 +792,9 @@ export class GitHub {
       current.branch !== p.branch ||
       current.head !== head ||
       current.base !== expected.base ||
-      current.baseHead !== expected.baseHead ||
+      moved(current.baseHead) ||
       current.headRepository.toLowerCase() !== this.repo.toLowerCase() ||
-      (await this.branchHead(expected.base)) !== expected.baseHead
+      (baseHead !== undefined && moved(await this.branchHead(expected.base)))
     ) {
       throw new LanesError(
         "github_identity",

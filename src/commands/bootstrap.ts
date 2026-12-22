@@ -1,11 +1,17 @@
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { Git } from "./git";
-import { GitHub } from "./github";
-import { actorFor, configTemplate, loadConfig, parseConfig } from "./config";
-import { LanesError } from "./runtime";
-import { Store } from "./state";
-import { skill } from "./skill";
+import { Git } from "../platform/git";
+import {
+  actorFor,
+  configTemplate,
+  loadConfig,
+  parseConfig,
+  type Config,
+} from "../platform/config";
+import type { Host } from "../ports/host";
+import { LanesError } from "../runtime";
+import { Store } from "../platform/state";
+import { skill } from "../skill";
 async function safePath(root: string, path: string): Promise<void> {
   const rel = relative(root, path);
   if (rel.startsWith("..") || rel.startsWith(sep))
@@ -96,9 +102,13 @@ export async function initialize(
     };
   };
   if (options.dryRun) return perform();
-  return new Store(git.commonDir, git.signal).locked(async () => perform());
+  return new Store(git.commonDir, git.signal).holding(["shared.init"], perform);
 }
-export async function doctor(git: Git) {
+export type DoctorAdapters = {
+  host(config: Config): Host | undefined;
+  trackerAuthenticated(config: Config): boolean;
+};
+export async function doctor(git: Git, adapters: DoctorAdapters) {
   const issues: string[] = [];
   const version = await git.exec(["--version"]);
   let config;
@@ -115,17 +125,16 @@ export async function doctor(git: Git) {
     if (e instanceof LanesError && e.code === "CANCELLED") throw e;
     issues.push(e instanceof Error ? e.message : "Actor unavailable");
   }
-  if (config?.config.provider === "github") {
-    const remote = config.config.remote;
+  const settings = config?.config;
+  const host = settings && adapters.host(settings);
+  if (host) {
+    const remote = settings.remote;
     const remotes = (await git.exec(["remote"])).split("\n");
     if (!remote || !remotes.includes(remote))
       issues.push("Configured GitHub remote is missing");
     try {
-      const host = new GitHub(config.config.repository!);
-      const token = host.simulated
-        ? process.env.LANES_GITHUB_TEST_TOKEN
-        : (process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN);
-      if (!token) issues.push("GitHub token environment variable is missing");
+      if (!host.authenticated)
+        issues.push("GitHub token environment variable is missing");
     } catch (e) {
       if (e instanceof LanesError && e.code === "CANCELLED") throw e;
       issues.push(
@@ -133,6 +142,13 @@ export async function doctor(git: Git) {
       );
     }
   }
+  if (settings?.tracker && !host)
+    try {
+      if (!adapters.trackerAuthenticated(settings))
+        issues.push("GitHub token environment variable is missing");
+    } catch (e) {
+      issues.push(e instanceof Error ? e.message : "Tracker unavailable");
+    }
   return {
     ok: issues.length === 0,
     issues,
@@ -140,7 +156,8 @@ export async function doctor(git: Git) {
     root: git.root,
     commonDir: git.commonDir,
     actor,
-    provider: config?.config.provider,
+    provider: settings && (host?.name ?? "local"),
+    ...(settings?.tracker ? { tracker: settings.tracker.provider } : {}),
     policyRef: config?.policyRef,
   };
 }

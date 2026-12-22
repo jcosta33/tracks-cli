@@ -1,16 +1,25 @@
 import { realpathSync, existsSync } from "node:fs";
-import { resolve, isAbsolute } from "node:path";
-import { Git } from "./git";
-import { Config, actorFor } from "./config";
-import { Lane, Pending, State, Target } from "./state";
-import { LanesError, Options } from "./runtime";
+import { resolve } from "node:path";
+import { Git } from "../platform/git";
+import { Config, actorFor } from "../platform/config";
+import { Lane, Pending, State, Target } from "../platform/state";
+import { LanesError, Options } from "../runtime";
+import type { Host } from "../ports/host";
 export type Context = {
   git: Git;
   config: Config;
+  host?: Host;
   policyDigest: string;
   options: Options;
   state: State;
-  save: () => void;
+  // Writes the named track over the newest state. The check sees that state first, for rules
+  // that depend on other tracks.
+  save: (id: string, check?: (newest: State) => void) => void;
+  // Runs alone among commands using the same shared resource.
+  exclusive: <T>(
+    resource: "base" | "fetch",
+    fn: () => Promise<T>,
+  ) => Promise<T>;
 };
 const fail = (message: string): never => {
   throw new LanesError("lane_state", message);
@@ -73,7 +82,7 @@ export async function currentTarget(ctx: Context, lane: Lane): Promise<Target> {
   }
   const ref = ctx.config.base;
   let revision = `refs/heads/${ref}`;
-  if (ctx.config.provider === "github" && ctx.config.remote) {
+  if (ctx.host && ctx.config.remote) {
     const remoteRef = `refs/remotes/${ctx.config.remote}/${ref}`;
     const remoteCheck = await ctx.git.run([
       "show-ref",
@@ -99,25 +108,42 @@ export async function assertCurrent(
 ): Promise<{
   head: string;
   target: Target;
+  // The newest known tip of the target, which differs only when the base may move.
+  tip: string;
 }> {
   const head = await assertCheckout(ctx, lane, true);
   const target = await currentTarget(ctx, lane);
   if (
     target.ref !== lane.target.ref ||
-    target.sha !== lane.target.sha ||
-    !(await ctx.git.isAncestor(target.sha, head))
+    (ctx.config.requireCurrentBase
+      ? target.sha !== lane.target.sha
+      : !(await ctx.git.isAncestor(lane.target.sha, target.sha))) ||
+    !(await ctx.git.isAncestor(lane.target.sha, head))
   )
     fail("Track target is stale or not integrated; sync first");
-  return { head, target };
+  return { head, target: lane.target, tip: target.sha };
 }
-export function begin(ctx: Context, pending: Pending): void {
-  if (ctx.state.pending) fail("An operation requires recovery");
-  ctx.state.pending = pending;
-  ctx.save();
+export function assertSettled(lane: Lane): void {
+  if (lane.pending)
+    throw new LanesError(
+      "PENDING_OPERATION",
+      `Recover the pending operation on ${lane.id} before making changes`,
+      lane.pending,
+    );
 }
-export function complete(ctx: Context): void {
-  delete ctx.state.pending;
-  ctx.save();
+export function begin(
+  ctx: Context,
+  pending: Pending,
+  check?: (newest: State) => void,
+): void {
+  const lane = laneFor(ctx, pending.laneId);
+  assertSettled(lane);
+  lane.pending = pending;
+  ctx.save(lane.id, check);
+}
+export function complete(ctx: Context, lane: Lane): void {
+  delete lane.pending;
+  ctx.save(lane.id);
 }
 export function activeDescendants(ctx: Context, id: string): Lane[] {
   return Object.values(ctx.state.lanes).filter((l) => {
@@ -161,63 +187,8 @@ export async function assertRemote(
     pushUrls.length !== 1
   )
     return fail("Remote must have exactly one effective fetch and push URL");
-  if (ctx.config.provider === "github") {
-    if (
-      isAbsolute(fetchUrls[0]!) &&
-      isAbsolute(pushUrls[0]!) &&
-      realpathSync(fetchUrls[0]!) !== realpathSync(pushUrls[0]!)
-    )
-      return fail("Fetch and push remotes differ");
-    for (const value of [fetchUrls[0]!, pushUrls[0]!]) {
-      let identity: string | undefined;
-      const scp = /^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/.exec(value);
-      if (scp) identity = scp[1];
-      else {
-        try {
-          const u = new URL(value);
-          if (
-            ((u.protocol === "https:" && !u.username && !u.password) ||
-              (u.protocol === "ssh:" && u.username === "git" && !u.password)) &&
-            u.hostname === "github.com" &&
-            !u.port &&
-            !u.search &&
-            !u.hash
-          )
-            identity = u.pathname.replace(/^\//, "").replace(/\.git$/, "");
-        } catch {}
-      }
-      let simulated = false;
-      try {
-        const u = new URL(process.env.LANES_GITHUB_API_URL ?? "");
-        simulated =
-          u.protocol === "http:" &&
-          ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname) &&
-          !u.username &&
-          !u.password &&
-          u.pathname === "/" &&
-          !u.search &&
-          !u.hash;
-      } catch {}
-      if (simulated) {
-        if (!isAbsolute(value))
-          return fail("Simulation requires an absolute local bare remote");
-        const bare = await ctx.git.run([
-          "--git-dir",
-          value,
-          "rev-parse",
-          "--is-bare-repository",
-        ]);
-        if (bare.code !== 0 || bare.out.toString().trim() !== "true")
-          return fail("Simulation requires a local bare remote");
-      } else if (
-        !(
-          identity &&
-          identity.toLowerCase() === ctx.config.repository?.toLowerCase()
-        )
-      )
-        return fail("Remote does not match configured GitHub repository");
-    }
-  }
+  if (ctx.host)
+    await ctx.host.assertRemote(ctx.git, fetchUrls[0]!, pushUrls[0]!);
   void forPush;
   return remote;
 }
