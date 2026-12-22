@@ -50,7 +50,8 @@ one small issue there.
 | `deliver` | `readiness`, `merge` | Ported as `merge --report` and the `[delivery]` policy. |
 | `deliver --recover-lock`, `review:publish:recover` | `recover` | Ported. A lock ends with the command that held it, so there is no lock to recover. |
 | `lane:cleanup`, `lane:remove`, `lane:strand` | `cleanup`, `cleanup --all`, `retire` | Ported. A scheduler runs `cleanup --all`; Tracks installs none. It does not look for programs that still use a folder. |
-| `lane:prune` | none | Deletes `node_modules` from idle lanes. Undecided, because it is not about delivery. |
+| `lane:reland-dependabot` | `open`, `publish` | Stays in Sourdaw. It copies a Dependabot change into a lane after checking Sourdaw's own list of dependency files. It can open its lane with `tracks open` once Sourdaw switches. |
+| `lane:prune` | none | Stays in Sourdaw. It frees disk space by deleting build output from idle lanes, which is about the machine and not about delivery. |
 | `branch:prune` | `prune` | Ported for the branches of tracks. Other branches are not looked at. |
 | `pr:supersede`, `pr:retire` | `retire --by`, `retire` | Ported. Every open finding needs an outcome. Sourdaw's signed records and nested parents are not carried over. |
 | `ruleset:harden` | `readiness`, `merge` | Partial: both refuse an unprotected base. Changing repository settings stays a manual step. |
@@ -58,14 +59,15 @@ one small issue there.
 | `trustedGithubWriteBootstrap.ts` | none | Not needed in this form. It protects scripts that live in the repository from being edited by a lane. A separately installed binary is not lane code. |
 
 Not ported because they are already retired, one-off or diagnostic: `issue:migrate-status`,
-`review:accept`, `review:resolve`, `review:shadow-status`, `review:reconstruct` and the legacy
-incident files.
+`review:accept`, `review:resolve`, `review:shadow-status`, `review:reconstruct`,
+`retarget:plan`, which only prints the repository's protection settings, and the legacy incident
+files.
 
 Staying in Sourdaw: release, licensing, WASM, desktop, audio, lint and test tooling. Its
 ledger-crossing check belongs to delivery but only makes sense there, so it becomes a project rule.
 
-Undecided: `guard`, which limits heavy local commands, and `gitCheckpoint.ts`. Both are useful
-beyond Sourdaw, but neither is about delivering a change.
+Also staying: `guard`, which limits heavy local commands, and `gitCheckpoint.ts`. Neither is about
+delivering a change. A check in policy can run its command through `guard`.
 
 ## Order
 
