@@ -40,14 +40,19 @@ test("a new track starts from the newest base, or says why not", () =>
     expect(third.target.sha).toBe(tip);
     expect(third.note).toContain("last known one");
     git(repo, "remote", "set-url", "origin", bare);
-    git(repo, "config", "remote.origin.uploadpack", "sleep 20;");
+    git(repo, "config", "remote.origin.uploadpack", "sleep 15;");
     const started = Date.now();
-    const fourth: any = await run(
-      { kind: "open", id: "fourth" },
-      { cwd: repo, actor: "owner", fetchLimitMs: 1500 },
-    );
-    expect(fourth.note).toContain("did not answer in time");
-    expect(Date.now() - started).toBeLessThan(15000);
+    try {
+      const fourth: any = await run(
+        { kind: "open", id: "fourth" },
+        { cwd: repo, actor: "owner", fetchLimitMs: 1500 },
+      );
+      expect(fourth.note).toContain("did not answer in time");
+      expect(Date.now() - started).toBeLessThan(14000);
+    } finally {
+      // Windows cannot remove the folder while the silent remote still runs in it.
+      if (process.platform === "win32") await Bun.sleep(started + 17000 - Date.now());
+    }
   }), 120000);
 
 test("a landed result that is not the reviewed change is refused", () =>
