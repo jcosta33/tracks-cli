@@ -70,6 +70,22 @@ async function command(
     );
   });
 }
+// Commands that change nothing before they hold the lock they need.
+const locking = new Set(["config", "update-ref", "fetch"]);
+// Whether a command failed only because another one was using a shared file, before it changed
+// anything itself.
+export function heldElsewhere(args: readonly string[], err: string): boolean {
+  if (locking.has(args[0]!) && /(\.lock'?: File exists|could not lock config file)/.test(err))
+    return true;
+  // Windows refuses to open the configuration while another command replaces it. Git then ends
+  // before it starts, so any command is safe to repeat. Other output means that it did start.
+  const lines = err.trim().split(/\r?\n/);
+  return (
+    lines.pop() ===
+      "fatal: unknown error occurred while reading the configuration files" &&
+    lines.every((line) => /^warning: unable to access '.*': Permission denied$/.test(line))
+  );
+}
 export class Git {
   // Set when Tracks signs in by itself, so hooks and filters never see hosting tokens.
   withoutTokens = false;
@@ -80,19 +96,12 @@ export class Git {
   ) {}
   async run(args: readonly string[], cwd = this.root, env?: Record<string, string>) {
     // Many worktrees share one repository, and Git gives up at once on a file another command
-    // holds. These commands change nothing before they have it, so they can wait a moment.
-    const waits = ["config", "update-ref", "fetch"].includes(args[0]!);
-    // Git translates its messages, and the one below has to be recognized.
-    const extra = waits ? { LC_ALL: "C", ...env } : env;
+    // holds, so wait a moment when that happened before the command changed anything.
+    // Git translates its messages, and the ones about locks have to be recognized.
+    const extra = locking.has(args[0]!) ? { LC_ALL: "C", ...env } : env;
     for (let wait = 50; ; wait *= 2) {
       const result = await command(args, cwd, this.signal, extra, this.withoutTokens);
-      if (
-        !result.code ||
-        wait > 1600 ||
-        !waits ||
-        !/(\.lock'?: File exists|could not lock config file)/.test(result.err)
-      )
-        return result;
+      if (!result.code || wait > 1600 || !heldElsewhere(args, result.err)) return result;
       await new Promise((done) => setTimeout(done, wait));
     }
   }
